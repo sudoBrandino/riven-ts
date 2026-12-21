@@ -19,6 +19,7 @@ import { enqueueScrapeItem } from "./steps/scrape/enqueue-scrape-item.ts";
 import { validateDownload } from "./steps/validate-download/validate-download.ts";
 import { assertScrapeSucceeded } from "./steps/validate-scrape/assert-scrape-succeeded.ts";
 import { assertMediaItemExists } from "./utilities/assert-media-item-exists.ts";
+import { countFailedChildren } from "./utilities/count-failed-children.ts";
 
 import type { ProcessMediaItemFlow } from "./process-media-item.schema.ts";
 import type { MediaItemState } from "@repo/util-plugin-sdk/dto/enums/media-item-state.enum";
@@ -56,6 +57,7 @@ export const processMediaItemProcessor =
                 job.data.mediaItem.id,
                 job.data.mediaItem.type,
               );
+              const previousFailedChildren = await countFailedChildren(job);
 
               const scrapeItemJobNode = await enqueueScrapeItem({
                 item: itemToScrape,
@@ -76,6 +78,7 @@ export const processMediaItemProcessor =
               await job.updateData({
                 ...job.data,
                 step: "validate-scrape",
+                previousFailedChildren,
               });
 
               await maybeWaitForChildren(job, token);
@@ -96,6 +99,7 @@ export const processMediaItemProcessor =
               const itemToDownload = await downloaderService.getItemToDownload(
                 job.data.mediaItem.id,
               );
+              const previousFailedChildren = await countFailedChildren(job);
 
               await enqueueDownloadItem({
                 item: itemToDownload,
@@ -105,6 +109,7 @@ export const processMediaItemProcessor =
               await job.updateData({
                 ...job.data,
                 step: "validate-download",
+                previousFailedChildren,
               });
 
               await maybeWaitForChildren(job, token);

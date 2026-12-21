@@ -1,14 +1,14 @@
 import { UnrecoverableError } from "bullmq";
 import chalk from "chalk";
 
+import { countFailedChildren } from "#message-queue/flows/process-media-item/utilities/count-failed-children.ts";
+
 import type { ProcessMediaItemJob } from "#message-queue/flows/process-media-item/process-media-item.processor.ts";
 
 export async function assertScrapeSucceeded(job: ProcessMediaItemJob) {
-  const { ignored = 0 } = await job.getDependenciesCount({
-    ignored: true,
-  });
+  const failedChildren = await countFailedChildren(job);
 
-  if (ignored === 0) {
+  if (failedChildren <= (job.data.previousFailedChildren ?? 0)) {
     return;
   }
 

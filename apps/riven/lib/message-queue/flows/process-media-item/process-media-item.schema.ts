@@ -23,6 +23,10 @@ export const ProcessMediaItemFlow = createFlowSchema("process-media-item", {
       fullTitle: z.string(),
     }),
     isRootItem: z.boolean().default(true),
+    /**
+     * How many children had already failed before the current step enqueued its own.
+     */
+    previousFailedChildren: z.int().nonnegative().optional(),
   }),
 });
 

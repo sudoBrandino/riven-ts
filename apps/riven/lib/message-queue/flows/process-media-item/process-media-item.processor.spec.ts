@@ -198,6 +198,48 @@ it("schedules another scrape 30 minutes after a failed download", async ({
   vi.useRealTimers();
 });
 
+it("downloads an item that was scraped again after a failed download", async ({
+  createProcessorJob,
+  processJob,
+  scrapedMovieContext: { scrapedMovie },
+  flowAddSpy,
+}) => {
+  // BullMQ still counts the download that failed before this scrape
+  const job = await createProcessorJob(
+    scrapedMovie,
+    { step: "scrape" },
+    { ignoredChildren: 1 },
+  );
+
+  vi.spyOn(job, "moveToWaitingChildren")
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+
+  await expect(processJob(job)).rejects.toBeInstanceOf(WaitingChildrenError);
+
+  expect(enqueuedQueues(flowAddSpy)).toStrictEqual([
+    "scrape-item",
+    "download-item",
+  ]);
+  expect(job.data.step).toBe("validate-download");
+});
+
+it("completes an item whose download failed before it succeeded", async ({
+  createProcessorJob,
+  processJob,
+  completedMovieContext: { completedMovie },
+}) => {
+  const job = await createProcessorJob(
+    completedMovie,
+    { step: "validate-download", previousFailedChildren: 1 },
+    { ignoredChildren: 1 },
+  );
+
+  await processJob(job);
+
+  expect(job.data.step).toBe("complete");
+});
+
 it.for([
   { requiresPostProcessing: true, enqueued: ["post-process-media-item"] },
   { requiresPostProcessing: false, enqueued: [] },
