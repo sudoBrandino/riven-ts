@@ -35,6 +35,7 @@ import {
   Subscription,
 } from "type-graphql";
 
+import { isPausable } from "#database/services/media-item/utilities/pause-media-item.ts";
 import { PaginationArgs } from "#graphql/args/pagination.args.ts";
 import { mediaItemActionPermissions } from "#graphql/auth/media-item-action-permissions.ts";
 import { principalHasPermissions } from "#graphql/auth/principal-has-permissions.ts";
@@ -52,6 +53,34 @@ const MediaItemCursor = createCursorType<MediaItem>(
   "MediaItem",
   MediaItemUnion,
 );
+
+async function clearProcessingJobs(items: Set<MediaItem>) {
+  for (const { id, type } of items) {
+    await clearDeduplicationJob("process-media-item", `process-${type}-${id}`);
+  }
+}
+
+/**
+ * Replaces the processing jobs of the changed items with new ones, starting from the given item.
+ */
+async function reprocessItem(item: MediaItem, changedItems: Set<MediaItem>) {
+  await clearProcessingJobs(changedItems);
+
+  const processableStates = MediaItemState.extract([
+    "indexed",
+    "scraped",
+    "partially_completed",
+  ]);
+
+  if (!processableStates.safeParse(item.state).success) {
+    return;
+  }
+
+  const { enqueueProcessMediaItem } =
+    await import("#message-queue/flows/process-media-item/enqueue-process-media-item.ts");
+
+  await enqueueProcessMediaItem({ id: item.id });
+}
 
 @Authorized()
 @Resolver(() => MediaItem)
@@ -165,36 +194,63 @@ export class MediaItemResolver {
   }
 
   @RequirePermissions(mediaItemActionPermissions.retry)
-  @Mutation(() => MediaItemUnion)
-  public retryMediaItem(
+  @Mutation(() => MediaItemUnion, {
+    description:
+      "Gives a media item, and any seasons and episodes within it, a fresh set of scrape attempts. Existing streams and files are kept.",
+  })
+  public async retryMediaItem(
     @Arg("mediaItemId", () => ID) mediaItemId: UUID,
+    @CoreContext() { services: { mediaItemService } }: CoreContext,
     @Ctx() { logger }: ApolloServerContext,
-  ) {
-    logger.warn(`[PLACEHOLDER]: Retrying media item with ID: ${mediaItemId}`);
+  ): Promise<MediaItem> {
+    const item = await mediaItemService.getMediaItemById(mediaItemId);
+    const retriedItems = await mediaItemService.retryMediaItem(item);
 
-    return null;
+    await reprocessItem(item, retriedItems);
+
+    logger.info(`Retrying ${chalk.bold(item.fullTitle)}.`);
+
+    return item;
   }
 
   @RequirePermissions(mediaItemActionPermissions.pause)
-  @Mutation(() => MediaItemUnion)
-  public pauseMediaItem(
+  @Mutation(() => MediaItemUnion, {
+    description:
+      "Stops scraping and downloading a media item, and any unfinished seasons and episodes within it. Existing files stay available.",
+  })
+  public async pauseMediaItem(
     @Arg("mediaItemId", () => ID) mediaItemId: UUID,
+    @CoreContext() { services: { mediaItemService } }: CoreContext,
     @Ctx() { logger }: ApolloServerContext,
-  ) {
-    logger.warn(`[PLACEHOLDER]: Pausing media item with ID: ${mediaItemId}`);
+  ): Promise<MediaItem> {
+    const item = await mediaItemService.getMediaItemById(mediaItemId);
+    const pausedItems = await mediaItemService.pauseMediaItem(item);
 
-    return null;
+    await clearProcessingJobs(pausedItems);
+
+    logger.info(`Paused ${chalk.bold(item.fullTitle)}.`);
+
+    return item;
   }
 
   @RequirePermissions(mediaItemActionPermissions.resume)
-  @Mutation(() => MediaItemUnion)
-  public resumeMediaItem(
+  @Mutation(() => MediaItemUnion, {
+    description:
+      "Resumes a paused media item, and any paused seasons and episodes within it.",
+  })
+  public async resumeMediaItem(
     @Arg("mediaItemId", () => ID) mediaItemId: UUID,
+    @CoreContext() { services: { mediaItemService } }: CoreContext,
     @Ctx() { logger }: ApolloServerContext,
-  ) {
-    logger.warn(`[PLACEHOLDER]: Resuming media item with ID: ${mediaItemId}`);
+  ): Promise<MediaItem> {
+    const item = await mediaItemService.getMediaItemById(mediaItemId);
+    const resumedItems = await mediaItemService.resumeMediaItem(item);
 
-    return null;
+    await reprocessItem(item, resumedItems);
+
+    logger.info(`Resumed ${chalk.bold(item.fullTitle)}.`);
+
+    return item;
   }
 
   @RequirePermissions(mediaItemActionPermissions.blacklistActiveStream)
@@ -436,14 +492,7 @@ export class MediaItemResolver {
       actions.add("retry");
     }
 
-    const pausableStates = MediaItemState.exclude([
-      "failed",
-      "completed",
-      "paused",
-      "unreleased",
-    ]);
-
-    if (pausableStates.safeParse(item.state).success) {
+    if (isPausable(item)) {
       actions.add("pause");
     }
 
