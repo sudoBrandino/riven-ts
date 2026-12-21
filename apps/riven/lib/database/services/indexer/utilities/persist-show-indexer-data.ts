@@ -143,6 +143,7 @@ export async function persistShowIndexerData(
     "processing",
     "ongoing",
     "unreleased",
+    "failed",
   ]);
 
   assert.ok(

@@ -26,16 +26,23 @@ export async function persistMovieIndexerData(
   const processableStates = ItemRequestState.extract([
     "requested",
     "unreleased",
+    "failed",
   ]);
 
+  const { tmdbId } = itemRequest;
+  const existingMovie = tmdbId ? await em.findOne(Movie, { tmdbId }) : null;
+
+  // A movie that is still being scraped or downloaded must not be re-indexed, as that restarts its job.
+  // A request that is still processing after its movie was completed is out of date, and re-indexing corrects it.
+  const isOutdatedRequest =
+    itemRequest.state === "processing" && existingMovie?.state === "completed";
+
   assert.ok(
-    processableStates.safeParse(itemRequest.state).success,
+    isOutdatedRequest || processableStates.safeParse(itemRequest.state).success,
     new MediaItemIndexErrorIncorrectState({
       item: itemRequest,
     }),
   );
-
-  const { tmdbId } = itemRequest;
 
   if (!tmdbId) {
     throw new MediaItemIndexError({
@@ -45,9 +52,8 @@ export async function persistMovieIndexerData(
     });
   }
 
-  const existingMovie = await em.findOne(Movie, {
-    tmdbId,
-  });
+  const isAwaitingRelease =
+    !existingMovie || existingMovie.state === "unreleased";
 
   try {
     const releaseDate = item.releaseDate
@@ -72,6 +78,7 @@ export async function persistMovieIndexerData(
       isRequested: true, // Movies will always be considered to be requested
       year: releaseDate?.year ?? null,
       indexedAt: DateTime.utc().toJSDate(),
+      ...(existingMovie && { state: existingMovie.state }),
     });
 
     if (existingMovie) {
@@ -81,11 +88,22 @@ export async function persistMovieIndexerData(
     await validateOrReject(mediaItem);
 
     await em.upsert(Movie, mediaItem, {
-      onConflictExcludeFields: ["createdAt", "indexedAt", "scrapedAt"],
+      onConflictExcludeFields: [
+        "createdAt",
+        "failedScrapeAttempts",
+        "indexedAt",
+        "scrapedAt",
+        "scrapedTimes",
+        // Re-indexing only changes the state of a movie that has since been released
+        ...(isAwaitingRelease ? [] : (["state"] as const)),
+      ],
     });
 
     em.assign(itemRequest, {
-      state: mediaItem.isReleased ? "completed" : "unreleased",
+      // Once released, the request's state follows from the state of the movie
+      ...(isAwaitingRelease && {
+        state: mediaItem.isReleased ? "completed" : "unreleased",
+      }),
       // Fill in any missing external IDs
       imdbId: itemRequest.imdbId ?? mediaItem.imdbId ?? null,
       tmdbId: itemRequest.tmdbId ?? mediaItem.tmdbId,

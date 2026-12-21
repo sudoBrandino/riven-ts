@@ -148,6 +148,33 @@ it("marks the request as failed and retries in a day when no indexer returns a r
   vi.useRealTimers();
 });
 
+it("asks the indexers again when a request without indexer results is retried", async ({
+  spyOnAddBulk,
+  createProcessorJob,
+  processJob,
+  factories: { movieItemRequestFactory },
+}) => {
+  const itemRequest = await movieItemRequestFactory.createOne({
+    imdbId: "tt0133093",
+    state: "requested",
+  });
+  const addBulkSpy = spyOnAddBulk().mockResolvedValue([]);
+  const job = await createProcessorJob(
+    { itemRequestId: itemRequest.id, step: "process" },
+    [null],
+  );
+
+  await expect(processJob(job)).rejects.toBeInstanceOf(DelayedError);
+
+  expect(addBulkSpy).not.toHaveBeenCalled();
+
+  await expect(processJob(job)).rejects.toBeInstanceOf(WaitingChildrenError);
+
+  expect(addBulkSpy).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ data: { item: itemRequest.id } }),
+  ]);
+});
+
 it("indexes the item from the indexer results and reports the success", async ({
   indexedMovieData,
   createProcessorJob,
@@ -173,6 +200,34 @@ it("indexes the item from the indexer results and reports the success", async ({
     item: expect.any(Movie),
     meta: { type: "movie", isReindex: false },
   });
+});
+
+it("indexes the item straight away when the indexers finish before the job starts waiting", async ({
+  spyOnAddBulk,
+  indexedMovieData,
+  createProcessorJob,
+  processJob,
+  mockFlowProcessorContext,
+  factories: { movieItemRequestFactory },
+}) => {
+  const itemRequest = await movieItemRequestFactory.createOne({
+    imdbId: "tt0133093",
+    state: "requested",
+  });
+  const job = await createProcessorJob(
+    { itemRequestId: itemRequest.id, step: "request" },
+    [indexedMovieData(itemRequest.id, "tt0133093")],
+  );
+
+  spyOnAddBulk().mockResolvedValue([]);
+  vi.spyOn(job, "moveToWaitingChildren").mockResolvedValue(false);
+  createQueue("process-media-item");
+
+  await expect(processJob(job)).resolves.toBeUndefined();
+
+  expect(mockFlowProcessorContext.sendEvent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ type: "riven.media-item.index.success" }),
+  );
 });
 
 it("reports the error when the item cannot be indexed in its current state", async ({

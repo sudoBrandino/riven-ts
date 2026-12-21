@@ -83,6 +83,37 @@ it("enqueues an item processor job for each incomplete item request in the datab
   }
 });
 
+it("does not re-index a paused item request", async ({
+  actor,
+  factories: { showItemRequestFactory },
+  flowAddSpy,
+}) => {
+  const pausedRequest = await showItemRequestFactory.createOne({
+    imdbId: "tt1234567",
+    state: "paused",
+  });
+  const failedRequest = await showItemRequestFactory.createOne({
+    imdbId: "tt1234568",
+    state: "failed",
+  });
+
+  actor.start();
+
+  await vi.waitFor(() => {
+    expect(flowAddSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ itemRequestId: failedRequest.id }),
+      }),
+    );
+  });
+
+  expect(flowAddSpy).not.toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ itemRequestId: pausedRequest.id }),
+    }),
+  );
+});
+
 it('enqueues a media item processor job in the "scrape" step for each incomplete indexed media item', async ({
   spyOnAddBulk,
   actor,

@@ -119,15 +119,13 @@ export class MediaItemService extends BaseService {
   @CreateRequestContext()
   public async getItemsToProcess(id: UUID) {
     try {
-      const item = await this.em.getRepository(MediaItem).findOneOrFail(
-        {
-          id,
-          state: {
-            $nin: ["failed", "paused"],
-          },
-        },
-        { populate: ["itemRequest"] },
-      );
+      const item = await this.em
+        .getRepository(MediaItem)
+        .findOneOrFail(id, { populate: ["itemRequest"] });
+
+      if (item.state === "failed" || item.state === "paused") {
+        return [];
+      }
 
       if (this.#shouldFanOut(item)) {
         return await services.downloaderService.getFanOutDownloadItems(id);

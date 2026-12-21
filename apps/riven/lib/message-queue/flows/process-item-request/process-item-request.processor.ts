@@ -45,109 +45,108 @@ export const processItemRequestProcessor =
         throw error;
       }
 
-      switch (job.data.step) {
-        case "request": {
-          assert.ok(token, "Token is required to create child jobs");
+      if (job.data.step === "request") {
+        assert.ok(token, "Token is required to create child jobs");
 
-          const parent = createJobParentConfig(job);
+        const parent = createJobParentConfig(job);
 
-          const itemRequest = await itemRequestService.getItemRequestById(
-            job.data.itemRequestId,
+        const itemRequest = await itemRequestService.getItemRequestById(
+          job.data.itemRequestId,
+        );
+
+        const subscribers = getPluginEventSubscribers(
+          `riven.media-item.index.requested.${itemRequest.type}`,
+          plugins,
+        );
+
+        const childNodes = subscribers.map((plugin) =>
+          createPluginFlowJob(
+            itemRequest.type === "movie"
+              ? MediaItemIndexRequestedMovieEvent
+              : MediaItemIndexRequestedShowEvent,
+            `Index ${itemRequest.externalIdsLabel.join(" | ")}`,
+            plugin.name.description ?? "unknown",
+            { item: itemRequest },
+            {
+              parent,
+              ignoreDependencyOnFailure: true,
+            },
+          ),
+        );
+
+        await flow.addBulk(childNodes);
+
+        await job.updateData({
+          ...job.data,
+          step: "process",
+        });
+
+        await maybeWaitForChildren(job, token);
+      }
+
+      const data = await job.getChildrenValues();
+
+      if (Object.values(data).filter(Boolean).length === 0) {
+        const itemRequest = await itemRequestService.markAsFailed(
+          job.data.itemRequestId,
+        );
+
+        // The children of this attempt are already settled, so the retry must request new ones.
+        await job.updateData({
+          ...job.data,
+          step: "request",
+        });
+
+        await job.moveToDelayed(DateTime.utc().plus({ days: 1 }).toMillis());
+
+        throw new DelayedError(
+          `Unable to index ${chalk.bold(itemRequest.externalIdsLabel.join(" | "))}. Retrying in 24 hours.`,
+        );
+      }
+
+      const item = mergeIndexerResults(Object.values(data));
+
+      try {
+        const {
+          item: updatedItem,
+          isReindex,
+          isAdditionalSeasonRequest = false,
+        } = await indexerService.indexItem(item);
+
+        const itemsToProcess = await mediaItemService.getItemsToProcess(
+          updatedItem.id,
+        );
+
+        await clearProcessingJobs(itemsToProcess);
+
+        sendEvent({
+          type: "riven.media-item.index.success",
+          item: updatedItem,
+          meta:
+            updatedItem instanceof Movie
+              ? {
+                  type: "movie",
+                  isReindex,
+                }
+              : {
+                  type: "show",
+                  isAdditionalSeasonRequest,
+                  isReindex,
+                },
+        });
+      } catch (error) {
+        if (
+          error instanceof MediaItemIndexError ||
+          error instanceof MediaItemIndexErrorIncorrectState
+        ) {
+          sendEvent(error.payload);
+
+          throw new UnrecoverableError(
+            `Failed to persist indexer data for ${item.title}: ${error.message}`,
           );
-
-          const subscribers = getPluginEventSubscribers(
-            `riven.media-item.index.requested.${itemRequest.type}`,
-            plugins,
-          );
-
-          const childNodes = subscribers.map((plugin) =>
-            createPluginFlowJob(
-              itemRequest.type === "movie"
-                ? MediaItemIndexRequestedMovieEvent
-                : MediaItemIndexRequestedShowEvent,
-              `Index ${itemRequest.externalIdsLabel.join(" | ")}`,
-              plugin.name.description ?? "unknown",
-              { item: itemRequest },
-              {
-                parent,
-                ignoreDependencyOnFailure: true,
-              },
-            ),
-          );
-
-          await flow.addBulk(childNodes);
-
-          await job.updateData({
-            ...job.data,
-            step: "process",
-          });
-
-          await maybeWaitForChildren(job, token);
-
-          break;
         }
-        case "process": {
-          const data = await job.getChildrenValues();
 
-          if (Object.values(data).filter(Boolean).length === 0) {
-            const itemRequest = await itemRequestService.markAsFailed(
-              job.data.itemRequestId,
-            );
-
-            await job.moveToDelayed(
-              DateTime.utc().plus({ days: 1 }).toMillis(),
-            );
-
-            throw new DelayedError(
-              `Unable to index ${chalk.bold(itemRequest.externalIdsLabel.join(" | "))}. Retrying in 24 hours.`,
-            );
-          }
-
-          const item = mergeIndexerResults(Object.values(data));
-
-          try {
-            const {
-              item: updatedItem,
-              isReindex,
-              isAdditionalSeasonRequest = false,
-            } = await indexerService.indexItem(item);
-
-            const itemsToProcess = await mediaItemService.getItemsToProcess(
-              updatedItem.id,
-            );
-
-            await clearProcessingJobs(itemsToProcess);
-
-            sendEvent({
-              type: "riven.media-item.index.success",
-              item: updatedItem,
-              meta:
-                updatedItem instanceof Movie
-                  ? {
-                      type: "movie",
-                      isReindex,
-                    }
-                  : {
-                      type: "show",
-                      isAdditionalSeasonRequest,
-                      isReindex,
-                    },
-            });
-          } catch (error) {
-            if (
-              error instanceof MediaItemIndexError ||
-              error instanceof MediaItemIndexErrorIncorrectState
-            ) {
-              sendEvent(error.payload);
-
-              throw new UnrecoverableError(
-                `Failed to persist indexer data for ${item.title}: ${error.message}`,
-              );
-            }
-
-            throw error;
-          }
-        }
+        throw error;
       }
     },
   );
