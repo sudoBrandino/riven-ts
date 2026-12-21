@@ -11,6 +11,7 @@ import { Field, Int, ObjectType } from "type-graphql";
 import { SeasonRepository } from "../../repositories/season.repository.ts";
 import { Episode, Show, ShowLikeMediaItem } from "./index.ts";
 
+import type { MediaItemState } from "../../enums/media-item-state.enum.ts";
 import type { MediaEntry } from "../filesystem/index.ts";
 import type { Opt, Ref } from "@mikro-orm/core";
 
@@ -86,14 +87,14 @@ export class Season extends ShowLikeMediaItem {
     });
   }
 
-  public async getIncompleteEpisodes() {
+  public async getIncompleteEpisodes(stateFilter?: MediaItemState[]) {
     return this.episodes.matching({
       where: {
         isRequested: true,
         isSpecial: false,
-        state: {
-          $nin: ["completed", "unreleased"],
-        },
+        state: stateFilter
+          ? { $in: stateFilter }
+          : { $nin: ["completed", "unreleased"] },
       },
       orderBy: { releaseDate: "asc nulls last" },
     });

@@ -1,4 +1,4 @@
-import { ItemRequest } from "@repo/util-plugin-sdk/dto/entities";
+import { Episode, ItemRequest } from "@repo/util-plugin-sdk/dto/entities";
 
 import { expect, vi } from "vitest";
 import { waitFor } from "xstate";
@@ -213,6 +213,49 @@ it('enqueues a media item processor job in the "download" step for each incomple
       );
     });
   }
+});
+
+it("keeps retrying the rest of the library after a show with a failed episode", async ({
+  spyOnAddBulk,
+  actor,
+  em,
+  seeders: { seedOngoingShow, seedIndexedMovie },
+}) => {
+  const flowAddBulkSpy = spyOnAddBulk().mockResolvedValue([]);
+
+  const { show } = await seedOngoingShow();
+
+  // Only the first two episodes of the current season have been released
+  const [failedEpisode, pendingEpisode] =
+    show.seasons.getItems().at(-1)?.episodes ?? [];
+
+  expect.assert(failedEpisode);
+  expect.assert(pendingEpisode);
+
+  await em.nativeUpdate(Episode, failedEpisode.id, { state: "failed" });
+
+  const { movie } = await seedIndexedMovie();
+
+  actor.start();
+
+  await waitFor(actor, (state) => state.matches("Running"));
+
+  const processJobFor = ({ id }: { id: string }) =>
+    expect.arrayContaining([
+      expect.objectContaining({
+        queueName: "process-media-item",
+        data: expect.objectContaining({
+          mediaItem: expect.objectContaining({ id }),
+        }),
+      }),
+    ]);
+
+  await vi.waitFor(() => {
+    expect(flowAddBulkSpy).toHaveBeenCalledWith(processJobFor(pendingEpisode));
+    expect(flowAddBulkSpy).toHaveBeenCalledWith(processJobFor(movie));
+  });
+
+  expect(flowAddBulkSpy).not.toHaveBeenCalledWith(processJobFor(failedEpisode));
 });
 
 it("schedules a retry library event at the configured interval", async ({
