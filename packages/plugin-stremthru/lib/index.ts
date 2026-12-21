@@ -13,6 +13,25 @@ import { storeExpiredLinkStatusCodes } from "./utilities/store-expired-link-stat
 
 import type { RivenPlugin } from "@repo/util-plugin-sdk";
 
+/**
+ * Stores answer with the same server error for a dead torrent as they do in an outage,
+ * so a server error is only reported as permanent once the store confirms that the torrent is gone.
+ */
+async function getLinkErrorStatusCode(
+  api: StremThruTorzAPI,
+  store: Store,
+  torrentId: string | null | undefined,
+  statusCode: number,
+) {
+  if (statusCode < 500 || !torrentId) {
+    return statusCode;
+  }
+
+  const isGone = await api.isTorrentGone(torrentId, store);
+
+  return isGone ? StatusCodes.GONE : statusCode;
+}
+
 export const plugin: RivenPlugin = {
   name: pluginConfig.name,
   version: packageJson.version,
@@ -136,7 +155,12 @@ export const plugin: RivenPlugin = {
         if (error instanceof DataSourceHTTPError) {
           return {
             success: false,
-            statusCode: error.response.status,
+            statusCode: await getLinkErrorStatusCode(
+              api,
+              store,
+              event.item.providerDownloadId,
+              error.response.status,
+            ),
           };
         }
 
