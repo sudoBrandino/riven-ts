@@ -7,6 +7,8 @@ import { enqueueProcessItemRequest } from "#message-queue/flows/process-item-req
 import { enqueueProcessMediaItem } from "#message-queue/flows/process-media-item/enqueue-process-media-item.ts";
 import { logger } from "#utilities/logger/logger.ts";
 
+import { retryFailedItems } from "../utilities/retry-failed-items.ts";
+
 import type { ProcessMediaItemFlow } from "#message-queue/flows/process-media-item/process-media-item.schema.ts";
 import type { MediaItem } from "@repo/util-plugin-sdk/dto/entities";
 
@@ -31,7 +33,7 @@ function getMediaItemStep(
   }
 }
 
-export const retryLibrary = fromPromise(async () => {
+async function retryPendingItems() {
   try {
     logger.verbose("Retrying library items");
 
@@ -80,4 +82,10 @@ export const retryLibrary = fromPromise(async () => {
   } catch (error) {
     logger.error("Error retrying library", { err: error });
   }
+}
+
+export const retryLibrary = fromPromise(async () => {
+  // Failed items go first, so that their jobs are already spread out when the pending items are enqueued.
+  await retryFailedItems();
+  await retryPendingItems();
 });

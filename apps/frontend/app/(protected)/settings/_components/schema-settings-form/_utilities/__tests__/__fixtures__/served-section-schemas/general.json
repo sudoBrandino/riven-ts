@@ -104,6 +104,13 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "retryFailedItemsIntervalSeconds": {
+          "default": 0,
+          "description": "The time in seconds after its last scrape attempt before an item that ran out of attempts gets a new set.\nThis is checked on startup and whenever the library is retried. Set to 0 to disable.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "title": "Scheduling"
