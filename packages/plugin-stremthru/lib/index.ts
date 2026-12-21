@@ -9,6 +9,7 @@ import { StremThruResolver } from "./schema/stremthru.resolver.ts";
 import { Store } from "./schemas/store.schema.ts";
 import { pluginConfig } from "./stremthru-plugin.config.ts";
 import { StremThruSettings } from "./stremthru-settings.schema.ts";
+import { fetchLinkHealth } from "./utilities/fetch-link-health.ts";
 import { storeExpiredLinkStatusCodes } from "./utilities/store-expired-link-status-codes.ts";
 
 import type { RivenPlugin } from "@repo/util-plugin-sdk";
@@ -151,13 +152,10 @@ export const plugin: RivenPlugin = {
     "riven.media-item.stream-link.health-check.requested": async ({
       event: { link, item },
     }) => {
-      const response = await fetch(link, {
-        method: "HEAD",
-        headers: {
-          "user-agent": `Riven StremThru/${packageJson.version}`,
-          range: "bytes=0-1",
-        },
-      });
+      const response = await fetchLinkHealth(
+        link,
+        `Riven StremThru/${packageJson.version}`,
+      );
 
       const deadStatusCodes = new Set<StatusCodes>([
         StatusCodes.NOT_FOUND,
@@ -176,11 +174,9 @@ export const plugin: RivenPlugin = {
 
       if (state === "failed") {
         throw new Error(
-          `Failed to check stream link health: Received status code ${response.status.toString()} for URL ${link}`,
+          `Failed to check stream link health: Received status code ${response.status.toString()}`,
         );
       }
-
-      await response.body?.cancel();
 
       return {
         state,

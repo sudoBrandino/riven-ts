@@ -45,6 +45,19 @@ export const config = {
   chunkTimeoutSeconds: 10,
 
   /**
+   * How long opening a file may wait for a stream link to be generated and health checked.
+   */
+  streamLinkTimeoutSeconds: 30,
+
+  /**
+   * FUSE deadline for the `open` operation.
+   *
+   * This must be longer than `streamLinkTimeoutSeconds`, otherwise FUSE gives up on the
+   * operation (after 15 seconds by default) while the stream link is still being requested.
+   */
+  openTimeoutSeconds: 35,
+
+  /**
    * Tolerance for detecting scan reads. Any read that jumps more than this value is considered a scan.
    */
   scanToleranceBlocks: 25,
