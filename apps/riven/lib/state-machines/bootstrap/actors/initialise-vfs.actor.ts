@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 import { fromPromise } from "xstate";
 
 import { settings } from "#utilities/settings.ts";
+import { config } from "#vfs/config.ts";
 import { fuseOperations } from "#vfs/index.ts";
 
 export interface InitialiseVfsOutput {
@@ -95,6 +96,9 @@ export const initialiseVfs = fromPromise<
     attrTimeout: 0,
     acAttrTimeout: 0,
     force: settings.vfsForceMount,
+    // Operations not listed here keep the default timeout.
+    // The library accepts per-operation timeouts, but its types only allow a number.
+    timeout: { open: config.openTimeoutSeconds * 1000 } as never,
   });
 
   return new Promise((resolve, reject) => {

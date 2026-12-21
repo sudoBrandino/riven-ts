@@ -3,6 +3,7 @@ import { expect, vi } from "vitest";
 
 import { it as baseIt } from "#__tests__/test-context.ts";
 import { runSingleJob } from "#message-queue/utilities/run-single-job.ts";
+import { config } from "#vfs/config.ts";
 import { calculateFileChunks } from "#vfs/utilities/chunks/calculate-file-chunks.ts";
 import {
   fdToFileHandleMeta,
@@ -110,7 +111,7 @@ it("requests a stream link when none is cached", async ({ mediaEntry }) => {
     expect.objectContaining({
       data: expect.objectContaining({ mediaEntryId: mediaEntry.id }),
     }),
-    10_000,
+    config.streamLinkTimeoutSeconds * 1000,
   );
 });
 
