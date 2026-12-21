@@ -1,8 +1,11 @@
 import { BaseDataSource } from "@repo/util-plugin-sdk";
 import { Duration } from "@repo/util-plugin-sdk/helpers/dates";
+import { StatusCodes } from "@repo/util-plugin-sdk/utilities/status-codes";
 
 import { TTLCache } from "@isaacs/ttlcache";
+import { URL } from "node:url";
 
+import packageJson from "../../package.json" with { type: "json" };
 import { AddTorrentResponse } from "../schemas/add-torrent-response.schema.ts";
 import { CacheCheckResponse } from "../schemas/cache-check-response.schema.ts";
 import { DeleteTorrentResponse } from "../schemas/delete-torrent-response.schema.ts";
@@ -11,6 +14,9 @@ import { GetTorrentResponse } from "../schemas/get-torrent-response.schema.ts";
 import { ItemStatus } from "../schemas/item-status.schema.ts";
 import { StoreUserResponse } from "../schemas/store-user-response.schema.ts";
 import { Store } from "../schemas/store.schema.ts";
+import { TorrentNotFoundResponse } from "../schemas/torrent-not-found-response.schema.ts";
+import { TorrentStateResponse } from "../schemas/torrent-state-response.schema.ts";
+import { isDeadTorrent } from "../utilities/is-dead-torrent.ts";
 
 import type { StremThruSettings } from "../stremthru-settings.schema.ts";
 import type { AugmentedRequest } from "@apollo/datasource-rest";
@@ -21,7 +27,6 @@ import type {
 } from "@apollo/datasource-rest/dist/RESTDataSource.js";
 import type { MediaEntry } from "@repo/util-plugin-sdk/dto/entities";
 import type { DebridFile } from "@repo/util-plugin-sdk/schemas/torrents/debrid-file";
-import type { URL } from "node:url";
 
 const storeNameHeader = "x-stremthru-store-name";
 
@@ -62,10 +67,25 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
    */
   readonly #directLinkStores = new Set<Store>(["premiumize", "debridlink"]);
 
+  /**
+   * How long to wait for a store to say whether it still has a torrent.
+   */
+  readonly #torrentLookupTimeoutMs = 5000;
+
   #buildCommonHeaders(store: Store) {
     return {
       [storeNameHeader]: store,
     };
+  }
+
+  #buildAuthorizationHeader(store: Store) {
+    const apiKey = this.settings[`${store}ApiKey`];
+
+    if (!apiKey) {
+      throw new StremThruTorzAPIError(`Missing API key for ${store}`);
+    }
+
+    return { "x-stremthru-store-authorization": `Bearer ${apiKey}` };
   }
 
   protected override willSendRequest(
@@ -80,14 +100,7 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
       throw new StremThruTorzAPIError("Store is required");
     }
 
-    const apiKeySettingKey = `${store}ApiKey` as const;
-    const apiKey = this.settings[apiKeySettingKey];
-
-    if (!apiKey) {
-      throw new StremThruTorzAPIError(`Missing API key for ${store}`);
-    }
-
-    requestOpts.headers["x-stremthru-store-authorization"] = `Bearer ${apiKey}`;
+    Object.assign(requestOpts.headers, this.#buildAuthorizationHeader(store));
   }
 
   protected override cacheKeyFor(url: URL, request: RequestOptions): string {
@@ -250,6 +263,52 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
     }
 
     return data;
+  }
+
+  /**
+   * Asks a store whether it can no longer serve a torrent.
+   *
+   * Only a definite answer from the store counts. If the lookup fails in any way, the torrent is assumed to be fine,
+   * so that an outage is never mistaken for a dead torrent.
+   *
+   * The request skips the queue, which would retry it for up to 30 seconds, hold up other requests to StremThru,
+   * and drop the error body that tells a missing torrent apart from a missing route.
+   */
+  public async isTorrentGone(id: string, store: Store) {
+    try {
+      const response = await fetch(
+        new URL(`v0/store/torz/${encodeURIComponent(id)}`, this.baseURL),
+        {
+          headers: {
+            ...this.#buildCommonHeaders(store),
+            ...this.#buildAuthorizationHeader(store),
+            "user-agent": `Riven StremThru/${packageJson.version}`,
+          },
+          signal: AbortSignal.timeout(this.#torrentLookupTimeoutMs),
+        },
+      );
+      const body: unknown = await response.json();
+
+      const { data: state } = TorrentStateResponse.safeParse(body);
+      const isGone = response.ok
+        ? state !== undefined && isDeadTorrent(state.data)
+        : response.status === StatusCodes.NOT_FOUND.valueOf() &&
+          TorrentNotFoundResponse.safeParse(body).success;
+
+      if (isGone) {
+        this.logger.warn(
+          `[${this.serviceName}] ${store} can no longer serve torrent ${id}`,
+        );
+      }
+
+      return isGone;
+    } catch (error) {
+      this.logger.debug(
+        `[${this.serviceName}] Unable to look up torrent ${id} on ${store}: ${String(error)}`,
+      );
+
+      return false;
+    }
   }
 
   public async removeTorrent(id: string, store: Store) {
