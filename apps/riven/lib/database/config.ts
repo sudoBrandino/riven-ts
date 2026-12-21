@@ -27,6 +27,7 @@ import {
   Setting,
   RankingProfile,
 } from "./entities/index.ts";
+import { FileSystemEntryChangeSubscriber } from "./subscribers/file-system-entry-change.subscriber.ts";
 import { ItemRequestChangeSubscriber } from "./subscribers/item-request-change.subscriber.ts";
 import { ItemRequestStateSubscriber } from "./subscribers/item-request-state.subscriber.ts";
 import { MediaItemFullTitleSubscriber } from "./subscribers/media-item-full-title.subscriber.ts";
@@ -121,6 +122,7 @@ export async function createDatabaseConfig({
       new MediaItemStateChangeSubscriber(),
       new ItemRequestStateSubscriber(),
       new ItemRequestChangeSubscriber(),
+      new FileSystemEntryChangeSubscriber(),
     ],
     ...metadataCacheConfig,
     ...options,

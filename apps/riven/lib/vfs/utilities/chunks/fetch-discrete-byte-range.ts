@@ -23,7 +23,7 @@ export const fetchDiscreteByteRange = async (
     );
 
     chunkCache.set(
-      createChunkCacheKey(fileHandle.originalFileName, start, end),
+      createChunkCacheKey(fileHandle.mediaEntryId, start, end),
       buffer,
     );
   }

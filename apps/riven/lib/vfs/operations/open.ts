@@ -10,8 +10,8 @@ import { FuseError, isFuseError } from "#vfs/errors/fuse-error.ts";
 import { calculateFileChunks } from "#vfs/utilities/chunks/calculate-file-chunks.ts";
 import {
   fdToFileHandleMeta,
-  fileNameToFdCountMap,
-  fileNameToFileChunkCalculationsMap,
+  mediaEntryIdToFdCountMap,
+  mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
 import { withVfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
 import { withVfsScope } from "#vfs/utilities/with-vfs-scope.ts";
@@ -79,9 +79,9 @@ async function serveMediaFile(pathInfo: PathInfo) {
 
   const nextFd = (fdCounter += 1);
 
-  fileNameToFileChunkCalculationsMap.set(
-    entry.originalFilename,
-    calculateFileChunks(entry.originalFilename, entry.fileSize),
+  mediaEntryIdToFileChunkCalculationsMap.set(
+    entry.id,
+    calculateFileChunks(entry.id, entry.fileSize),
   );
 
   fdToFileHandleMeta.set(nextFd, {
@@ -89,13 +89,13 @@ async function serveMediaFile(pathInfo: PathInfo) {
     fileSize: entry.fileSize,
     filePath: pathInfo.rawPath,
     fileBaseName: pathInfo.base,
-    originalFileName: entry.originalFilename,
+    mediaEntryId: entry.id,
     url: streamLink,
   });
 
-  fileNameToFdCountMap.set(
-    entry.originalFilename,
-    (fileNameToFdCountMap.get(entry.originalFilename) ?? 0) + 1,
+  mediaEntryIdToFdCountMap.set(
+    entry.id,
+    (mediaEntryIdToFdCountMap.get(entry.id) ?? 0) + 1,
   );
 
   logger.debug(

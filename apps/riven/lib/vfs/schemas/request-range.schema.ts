@@ -1,7 +1,7 @@
 import z from "zod";
 
 import { createChunkRangeLabel } from "#vfs/utilities/chunks/create-chunk-range-label.ts";
-import { fileNameToFileChunkCalculationsMap } from "#vfs/utilities/file-handle-map.ts";
+import { mediaEntryIdToFileChunkCalculationsMap } from "#vfs/utilities/file-handle-map.ts";
 
 import { ChunkMetadata } from "./chunk.schema.ts";
 
@@ -74,7 +74,7 @@ const calculateRequiredChunks = (
 export const transformRequestRangeToBounds = z.transform(
   ({ start, end, chunkSize, fileName }: RequestRange) => {
     const preCalculatedChunks =
-      fileNameToFileChunkCalculationsMap.get(fileName);
+      mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
     if (!preCalculatedChunks) {
       throw new Error(

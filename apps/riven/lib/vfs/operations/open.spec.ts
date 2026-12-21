@@ -6,8 +6,8 @@ import { runSingleJob } from "#message-queue/utilities/run-single-job.ts";
 import { calculateFileChunks } from "#vfs/utilities/chunks/calculate-file-chunks.ts";
 import {
   fdToFileHandleMeta,
-  fileNameToFdCountMap,
-  fileNameToFileChunkCalculationsMap,
+  mediaEntryIdToFdCountMap,
+  mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
 
 import { openSync } from "./open.ts";
@@ -46,8 +46,8 @@ const it = baseIt.extend(
 
 it.beforeEach(() => {
   fdToFileHandleMeta.clear();
-  fileNameToFdCountMap.clear();
-  fileNameToFileChunkCalculationsMap.clear();
+  mediaEntryIdToFdCountMap.clear();
+  mediaEntryIdToFileChunkCalculationsMap.clear();
 });
 
 it("opens a media file using its cached stream link", async ({
@@ -67,17 +67,15 @@ it("opens a media file using its cached stream link", async ({
     fileSize: mediaEntry.fileSize,
     filePath: path,
     fileBaseName: path.split("/").at(-1),
-    originalFileName: mediaEntry.originalFilename,
+    mediaEntryId: mediaEntry.id,
     url: STREAM_LINK,
   });
 
   expect(
-    fileNameToFileChunkCalculationsMap.get(mediaEntry.originalFilename),
-  ).toStrictEqual(
-    calculateFileChunks(mediaEntry.originalFilename, mediaEntry.fileSize),
-  );
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntry.id),
+  ).toStrictEqual(calculateFileChunks(mediaEntry.id, mediaEntry.fileSize));
 
-  expect(fileNameToFdCountMap.get(mediaEntry.originalFilename)).toBe(1);
+  expect(mediaEntryIdToFdCountMap.get(mediaEntry.id)).toBe(1);
   expect(runSingleJob).not.toHaveBeenCalled();
 });
 
@@ -95,7 +93,7 @@ it("assigns a new file descriptor to each open of the same file", async ({
 
   expect(secondFd).not.toBe(firstFd);
   expect([...fdToFileHandleMeta.keys()]).toStrictEqual([firstFd, secondFd]);
-  expect(fileNameToFdCountMap.get(mediaEntry.originalFilename)).toBe(2);
+  expect(mediaEntryIdToFdCountMap.get(mediaEntry.id)).toBe(2);
 });
 
 it("requests a stream link when none is cached", async ({ mediaEntry }) => {
@@ -126,7 +124,7 @@ it("fails with EIO when the stream link request fails", async ({
   expect(error).toBe(Fuse.EIO);
   expect(fd).toBeUndefined();
   expect(fdToFileHandleMeta.size).toBe(0);
-  expect(fileNameToFdCountMap.size).toBe(0);
+  expect(mediaEntryIdToFdCountMap.size).toBe(0);
 });
 
 it("fails with ENOENT when no media entry matches the path", async () => {
@@ -188,7 +186,7 @@ it("opens a subtitle file with its content", async ({
     contentBuffer: Buffer.from(content, "utf8"),
   });
 
-  expect(fileNameToFdCountMap.size).toBe(0);
+  expect(mediaEntryIdToFdCountMap.size).toBe(0);
 });
 
 it("fails with ENOENT when no subtitle matches the path", async ({
