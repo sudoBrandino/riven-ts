@@ -13,7 +13,7 @@ import {
   fdToFileHandleMeta,
   fdToPreviousReadPositionMap,
   fdToResponsePromiseMap,
-  fileNameToFileChunkCalculationsMap,
+  mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
 import { performBodyRead } from "#vfs/utilities/read-types/perform-body-read.ts";
 import { performCacheHit } from "#vfs/utilities/read-types/perform-cache-hit.ts";
@@ -55,8 +55,8 @@ async function read() {
     return bytesRead;
   }
 
-  const fileChunkCalculations = fileNameToFileChunkCalculationsMap.get(
-    fileHandleMetadata.originalFileName,
+  const fileChunkCalculations = mediaEntryIdToFileChunkCalculationsMap.get(
+    fileHandleMetadata.mediaEntryId,
   );
 
   if (!fileChunkCalculations) {
@@ -72,7 +72,7 @@ async function read() {
     chunkSize: config.chunkSize,
     fileSize: fileHandleMetadata.fileSize,
     requestRange: [position, position + length - 1],
-    fileName: fileHandleMetadata.originalFileName,
+    fileName: fileHandleMetadata.mediaEntryId,
   });
 
   const readType = detectReadType(

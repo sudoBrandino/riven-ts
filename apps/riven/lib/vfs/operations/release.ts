@@ -8,9 +8,9 @@ import {
   fdToFileHandleMeta,
   fdToPreviousReadPositionMap,
   fdToResponsePromiseMap,
-  fileNameIsFetchingLinkMap,
-  fileNameToFdCountMap,
-  fileNameToFileChunkCalculationsMap,
+  mediaEntryIdIsFetchingLinkMap,
+  mediaEntryIdToFdCountMap,
+  mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
 import {
   getVfsOperationContext,
@@ -45,26 +45,26 @@ async function drainResponse(fd: number) {
 
 /**
  * Decrements the file descriptor count for a file,
- * cleaning up the file-name based mappings once no file descriptors reference it.
+ * cleaning up the media entry based mappings once no file descriptors reference it.
  */
-function releaseFileName(originalFileName: string) {
-  const nextFdCount = (fileNameToFdCountMap.get(originalFileName) ?? 1) - 1;
+function releaseMediaEntry(mediaEntryId: string) {
+  const nextFdCount = (mediaEntryIdToFdCountMap.get(mediaEntryId) ?? 1) - 1;
 
   if (nextFdCount > 0) {
-    fileNameToFdCountMap.set(originalFileName, nextFdCount);
+    mediaEntryIdToFdCountMap.set(mediaEntryId, nextFdCount);
 
     return;
   }
 
-  fileNameToFdCountMap.delete(originalFileName);
+  mediaEntryIdToFdCountMap.delete(mediaEntryId);
 
   // If there are no more file descriptors referencing this file,
-  // we can clean up the file-name based mappings as well to free up memory.
+  // we can clean up the media entry based mappings as well to free up memory.
   for (const map of [
-    fileNameToFileChunkCalculationsMap,
-    fileNameIsFetchingLinkMap,
+    mediaEntryIdToFileChunkCalculationsMap,
+    mediaEntryIdIsFetchingLinkMap,
   ]) {
-    map.delete(originalFileName);
+    map.delete(mediaEntryId);
   }
 }
 
@@ -95,9 +95,9 @@ async function release() {
     return;
   }
 
-  // Subtitle file handles don't use the file-name based maps
+  // Subtitle file handles don't use the media entry based maps
   if (fileHandleMeta.type === "media") {
-    releaseFileName(fileHandleMeta.originalFileName);
+    releaseMediaEntry(fileHandleMeta.mediaEntryId);
   }
 
   logger.verbose(

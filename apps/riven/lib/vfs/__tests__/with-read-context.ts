@@ -27,7 +27,7 @@ export const withReadContext = async <T>(
       fileSize: 1024,
       filePath: "/movies/movie.mkv",
       fileBaseName: "movie.mkv",
-      originalFileName: "movie.mkv",
+      mediaEntryId: "movie.mkv",
       url: "http://example.com/movie.mkv",
     },
   }: ReadContextOptions = {},

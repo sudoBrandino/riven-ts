@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { config } from "#vfs/config.ts";
-import { fileNameToFileChunkCalculationsMap } from "#vfs/utilities/file-handle-map.ts";
+import { mediaEntryIdToFileChunkCalculationsMap } from "#vfs/utilities/file-handle-map.ts";
 
 import { calculateChunkRange } from "./calculate-chunk-range.ts";
 import { calculateFileChunks } from "./calculate-file-chunks.ts";
@@ -10,8 +10,8 @@ const fileName = "movie.mkv";
 const fileSize = 100 * 1024 * 1024; // 100 MB, with a 2 MB footer starting at 102,760,448
 
 it.beforeEach(() => {
-  fileNameToFileChunkCalculationsMap.clear();
-  fileNameToFileChunkCalculationsMap.set(
+  mediaEntryIdToFileChunkCalculationsMap.clear();
+  mediaEntryIdToFileChunkCalculationsMap.set(
     fileName,
     calculateFileChunks(fileName, fileSize),
   );

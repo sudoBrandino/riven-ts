@@ -8,9 +8,9 @@ import {
   fdToFileHandleMeta,
   fdToPreviousReadPositionMap,
   fdToResponsePromiseMap,
-  fileNameIsFetchingLinkMap,
-  fileNameToFdCountMap,
-  fileNameToFileChunkCalculationsMap,
+  mediaEntryIdIsFetchingLinkMap,
+  mediaEntryIdToFdCountMap,
+  mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
 
 import { releaseSync } from "./release.ts";
@@ -40,14 +40,14 @@ const openMediaFd = (fd: number) => {
     fileSize,
     filePath: `/movies/${fileName}`,
     fileBaseName: fileName,
-    originalFileName: fileName,
+    mediaEntryId: fileName,
     url: `http://example.com/${fileName}`,
   });
   fdToCurrentStreamPositionMap.set(fd, 1024);
   fdToPreviousReadPositionMap.set(fd, 512);
-  fileNameToFdCountMap.set(
+  mediaEntryIdToFdCountMap.set(
     fileName,
-    (fileNameToFdCountMap.get(fileName) ?? 0) + 1,
+    (mediaEntryIdToFdCountMap.get(fileName) ?? 0) + 1,
   );
 };
 
@@ -74,18 +74,18 @@ it.beforeEach(() => {
     fdToResponsePromiseMap,
     fdToCurrentStreamPositionMap,
     fdToPreviousReadPositionMap,
-    fileNameIsFetchingLinkMap,
-    fileNameToFdCountMap,
-    fileNameToFileChunkCalculationsMap,
+    mediaEntryIdIsFetchingLinkMap,
+    mediaEntryIdToFdCountMap,
+    mediaEntryIdToFileChunkCalculationsMap,
   ]) {
     map.clear();
   }
 
-  fileNameToFileChunkCalculationsMap.set(
+  mediaEntryIdToFileChunkCalculationsMap.set(
     fileName,
     calculateFileChunks(fileName, fileSize),
   );
-  fileNameIsFetchingLinkMap.set(fileName, false);
+  mediaEntryIdIsFetchingLinkMap.set(fileName, false);
 });
 
 it("clears the file name mappings when the last file descriptor is released", async () => {
@@ -94,9 +94,9 @@ it("clears the file name mappings when the last file descriptor is released", as
   await expect(releaseFd(1)).resolves.toBe(0);
 
   expectFdReleased(1);
-  expect(fileNameToFdCountMap.has(fileName)).toBe(false);
-  expect(fileNameToFileChunkCalculationsMap.has(fileName)).toBe(false);
-  expect(fileNameIsFetchingLinkMap.has(fileName)).toBe(false);
+  expect(mediaEntryIdToFdCountMap.has(fileName)).toBe(false);
+  expect(mediaEntryIdToFileChunkCalculationsMap.has(fileName)).toBe(false);
+  expect(mediaEntryIdIsFetchingLinkMap.has(fileName)).toBe(false);
 });
 
 it("keeps the file name mappings while other file descriptors reference the file", async () => {
@@ -108,9 +108,9 @@ it("keeps the file name mappings while other file descriptors reference the file
   expectFdReleased(1);
   expect(fdToFileHandleMeta.has(2)).toBe(true);
   expect(fdToCurrentStreamPositionMap.get(2)).toBe(1024);
-  expect(fileNameToFdCountMap.get(fileName)).toBe(1);
-  expect(fileNameToFileChunkCalculationsMap.has(fileName)).toBe(true);
-  expect(fileNameIsFetchingLinkMap.has(fileName)).toBe(true);
+  expect(mediaEntryIdToFdCountMap.get(fileName)).toBe(1);
+  expect(mediaEntryIdToFileChunkCalculationsMap.has(fileName)).toBe(true);
+  expect(mediaEntryIdIsFetchingLinkMap.has(fileName)).toBe(true);
 });
 
 it("leaves the file name mappings alone when releasing a subtitle", async () => {
@@ -127,8 +127,8 @@ it("leaves the file name mappings alone when releasing a subtitle", async () => 
   await expect(releaseFd(2)).resolves.toBe(0);
 
   expect(fdToFileHandleMeta.has(2)).toBe(false);
-  expect(fileNameToFdCountMap.get(fileName)).toBe(1);
-  expect(fileNameToFileChunkCalculationsMap.has(fileName)).toBe(true);
+  expect(mediaEntryIdToFdCountMap.get(fileName)).toBe(1);
+  expect(mediaEntryIdToFileChunkCalculationsMap.has(fileName)).toBe(true);
 });
 
 it("succeeds when releasing an unknown file descriptor", async () => {
@@ -137,7 +137,7 @@ it("succeeds when releasing an unknown file descriptor", async () => {
   await expect(releaseFd(99)).resolves.toBe(0);
 
   expect(fdToFileHandleMeta.has(1)).toBe(true);
-  expect(fileNameToFdCountMap.get(fileName)).toBe(1);
+  expect(mediaEntryIdToFdCountMap.get(fileName)).toBe(1);
 });
 
 it("drains the in-flight response before releasing", async ({
@@ -184,10 +184,10 @@ it("fails with EIO when draining the in-flight response fails", async ({
 
 it("clears the file name mappings when the file has no tracked descriptor count", async () => {
   openMediaFd(1);
-  fileNameToFdCountMap.delete(fileName);
+  mediaEntryIdToFdCountMap.delete(fileName);
 
   await expect(releaseFd(1)).resolves.toBe(0);
 
-  expect(fileNameToFdCountMap.has(fileName)).toBe(false);
-  expect(fileNameToFileChunkCalculationsMap.has(fileName)).toBe(false);
+  expect(mediaEntryIdToFdCountMap.has(fileName)).toBe(false);
+  expect(mediaEntryIdToFileChunkCalculationsMap.has(fileName)).toBe(false);
 });

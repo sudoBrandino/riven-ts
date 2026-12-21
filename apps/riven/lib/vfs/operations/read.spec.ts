@@ -14,7 +14,7 @@ import {
   fdToFileHandleMeta,
   fdToPreviousReadPositionMap,
   fdToResponsePromiseMap,
-  fileNameToFileChunkCalculationsMap,
+  mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
 import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
 import { withVfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
@@ -65,7 +65,7 @@ it.beforeEach(() => {
   fdToFileHandleMeta.clear();
   fdToResponsePromiseMap.clear();
   fdToCurrentStreamPositionMap.clear();
-  fileNameToFileChunkCalculationsMap.clear();
+  mediaEntryIdToFileChunkCalculationsMap.clear();
   fdToPreviousReadPositionMap.clear();
 
   const fileSize = 1024 * 1024 * 1024 * 10; // 10 GB
@@ -75,11 +75,11 @@ it.beforeEach(() => {
     fileSize,
     filePath: `/files/${fileName}`,
     fileBaseName: fileName,
-    originalFileName: fileName,
+    mediaEntryId: fileName,
     url: `http://example.com/files/${fileName}`,
   });
 
-  fileNameToFileChunkCalculationsMap.set(
+  mediaEntryIdToFileChunkCalculationsMap.set(
     fileName,
     calculateFileChunks(fileName, fileSize),
   );
@@ -94,7 +94,7 @@ it("fetches the header chunk if the requested range is entirely within the heade
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    fileNameToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
   expect.assert(fileChunkCalculations);
 
@@ -125,7 +125,7 @@ it("fetches the footer chunk if the requested range is entirely within the foote
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    fileNameToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
   expect.assert(fileChunkCalculations);
 
@@ -164,7 +164,7 @@ it("correctly calculates offsets when copying chunk data into the buffer", async
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    fileNameToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
   expect.assert(fileChunkCalculations);
 
@@ -204,7 +204,7 @@ it("offsets the first chunk by the size of the header chunk", async ({
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    fileNameToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
   expect.assert(fileChunkCalculations);
 
@@ -426,7 +426,7 @@ it("serves reads from the chunk cache without requesting the stream", async ({
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    fileNameToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
   expect.assert(fileChunkCalculations);
 
@@ -520,7 +520,7 @@ it("fails with EBADF when the file has no chunk calculations", async () => {
   const { readSync } = await import("./read.ts");
   const callback = vi.fn<Parameters<typeof readSync>[5]>();
 
-  fileNameToFileChunkCalculationsMap.clear();
+  mediaEntryIdToFileChunkCalculationsMap.clear();
 
   readSync(fileName, 0, Buffer.alloc(64), 64, 0, callback);
 
@@ -535,7 +535,7 @@ it("returns no bytes when the stream request is aborted", async ({
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    fileNameToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
 
   expect.assert(fileChunkCalculations);
 
