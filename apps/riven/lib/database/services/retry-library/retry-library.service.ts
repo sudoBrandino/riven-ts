@@ -1,8 +1,13 @@
 import { ItemRequest, MediaItem } from "@repo/util-plugin-sdk/dto/entities";
 
-import { CreateRequestContext } from "@mikro-orm/decorators/legacy";
+import {
+  CreateRequestContext,
+  Transactional,
+} from "@mikro-orm/decorators/legacy";
 
 import { BaseService } from "#database/services/core/base-service.ts";
+
+import { renewFailedItems } from "./utilities/renew-failed-items.ts";
 
 export class RetryLibraryService extends BaseService {
   @CreateRequestContext()
@@ -31,5 +36,17 @@ export class RetryLibraryService extends BaseService {
         $ne: "completed",
       },
     });
+  }
+
+  /**
+   * Gives requested items that ran out of scrape attempts a new set,
+   * provided that their last attempt was before the given date.
+   *
+   * @returns The movies and shows that have something to retry
+   */
+  @CreateRequestContext()
+  @Transactional()
+  public async renewFailedItems(attemptedBefore: Date) {
+    return renewFailedItems(this.em, attemptedBefore);
   }
 }

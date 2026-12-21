@@ -101,6 +101,16 @@ export const GeneralSettings = z
           .describe(
             "The interval in seconds for retrying the library. Set to 0 to disable.",
           ),
+        retryFailedItemsIntervalSeconds: z
+          .int()
+          .nonnegative()
+          .default(0)
+          .describe(
+            dedent`
+              The time in seconds after its last scrape attempt before an item that ran out of attempts gets a new set.
+              This is checked on startup and whenever the library is retried. Set to 0 to disable.
+            `,
+          ),
       })
       .meta({ title: "Scheduling" }),
     logging: z

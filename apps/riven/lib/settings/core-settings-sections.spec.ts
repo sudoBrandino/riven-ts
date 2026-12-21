@@ -28,6 +28,7 @@ it("defaults the general settings to the previous core defaults", () => {
       scheduleOffsetMinutes: 30,
       unknownAirDateOffsetDays: 7,
       retryLibraryIntervalSeconds: 86_400,
+      retryFailedItemsIntervalSeconds: 0,
     },
     logging: {
       loggingEnabled: true,
