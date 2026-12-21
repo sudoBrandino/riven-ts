@@ -113,6 +113,116 @@ it("throws a MediaItemIndexErrorIncorrectState error if the item request is in a
   ).rejects.toThrow(MediaItemIndexErrorIncorrectState);
 });
 
+it("indexes a movie whose request failed before it was ever indexed", async ({
+  indexedMovie,
+  em,
+  factories: { movieItemRequestFactory },
+  services: { indexerService },
+}) => {
+  const itemRequest = await movieItemRequestFactory.createOne({
+    state: "failed",
+  });
+
+  const { item, isReindex } = await indexerService.indexItem(
+    indexedMovie(itemRequest.id, {
+      releaseDate: DateTime.utc(2020, 1, 1).toISO(),
+    }),
+  );
+
+  expect(isReindex).toBe(false);
+  expect(item.state).toBe("indexed");
+
+  await expect(
+    em.fork().findOneOrFail(ItemRequest, itemRequest.id),
+  ).resolves.toMatchObject({ state: "completed" });
+});
+
+it.for([
+  { movieState: "completed", requestState: "failed", expected: "completed" },
+  {
+    movieState: "completed",
+    requestState: "processing",
+    expected: "completed",
+  },
+  { movieState: "scraped", requestState: "failed", expected: "processing" },
+  { movieState: "failed", requestState: "failed", expected: "failed" },
+] as const)(
+  "leaves a $requestState request $expected after re-indexing its $movieState movie",
+  async (
+    { movieState, requestState, expected },
+    {
+      indexedMovie,
+      em,
+      scrapedMovieContext: { scrapedMovie },
+      services: { indexerService },
+    },
+  ) => {
+    const progress = {
+      state: movieState,
+      failedScrapeAttempts: 3,
+      scrapedTimes: 5,
+    };
+
+    await em.nativeUpdate(Movie, { id: scrapedMovie.id }, progress);
+    await em.nativeUpdate(
+      ItemRequest,
+      { id: scrapedMovie.itemRequest.id },
+      { state: requestState, tmdbId: scrapedMovie.tmdbId },
+    );
+
+    const { isReindex } = await indexerService.indexItem(
+      indexedMovie(scrapedMovie.itemRequest.id, {
+        releaseDate: DateTime.utc(2020, 1, 1).toISO(),
+      }),
+    );
+
+    expect(isReindex).toBe(true);
+
+    await expect(
+      em.fork().findOneOrFail(Movie, scrapedMovie.id),
+    ).resolves.toMatchObject({ title: "Test Movie", ...progress });
+
+    await expect(
+      em.fork().findOneOrFail(ItemRequest, scrapedMovie.itemRequest.id),
+    ).resolves.toMatchObject({ state: expected });
+  },
+);
+
+it.for([
+  { movieState: "scraped", requestState: "processing" },
+  { movieState: "paused", requestState: "paused" },
+] as const)(
+  "does not re-index a $requestState request with a $movieState movie",
+  async (
+    { movieState, requestState },
+    {
+      indexedMovie,
+      em,
+      scrapedMovieContext: { scrapedMovie },
+      services: { indexerService },
+    },
+  ) => {
+    await em.nativeUpdate(
+      Movie,
+      { id: scrapedMovie.id },
+      { state: movieState },
+    );
+    await em.nativeUpdate(
+      ItemRequest,
+      { id: scrapedMovie.itemRequest.id },
+      { state: requestState, tmdbId: scrapedMovie.tmdbId },
+    );
+
+    await expect(
+      indexerService.indexItem(indexedMovie(scrapedMovie.itemRequest.id)),
+    ).rejects.toThrow(MediaItemIndexErrorIncorrectState);
+
+    await expect(
+      em.fork().findOneOrFail(Movie, scrapedMovie.id),
+    ).resolves.toMatchObject({ state: movieState });
+  },
+);
+
 it("updates the movie with the latest data if it already exists", async ({
   services: { indexerService },
   factories: { movieItemRequestFactory },

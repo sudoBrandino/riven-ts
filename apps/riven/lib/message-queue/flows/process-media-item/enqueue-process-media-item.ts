@@ -34,9 +34,14 @@ export async function enqueueProcessMediaItem(
   }: EnqueueProcessMediaItemInput,
   opts: FlowJob["opts"] = {},
 ) {
-  const mediaItemsToProcess = fanOut
+  const itemsToProcess = fanOut
     ? await services.mediaItemService.getItemsToProcess(id)
     : [await services.mediaItemService.getMediaItemById(id)];
+
+  // Re-indexing can lead to an item that is already completed, which has nothing left to scrape.
+  const mediaItemsToProcess = itemsToProcess.filter(
+    ({ state }) => state !== "completed",
+  );
 
   if (mediaItemsToProcess.length === 0) {
     const { fullTitle } = await services.mediaItemService.getMediaItemById(id);

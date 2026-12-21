@@ -816,3 +816,101 @@ it("rejects indexed show data that fails validation", async ({
     em.fork().findOneOrFail(ItemRequest, itemRequest.id),
   ).resolves.toMatchObject({ imdbId: null });
 });
+
+it("indexes a show whose request failed before it was ever indexed", async ({
+  indexedShow,
+  em,
+  factories: { showItemRequestFactory },
+  services: { indexerService },
+}) => {
+  const itemRequest = await showItemRequestFactory.createOne({
+    state: "failed",
+  });
+
+  const { isReindex } = await indexerService.indexItem(
+    indexedShow(itemRequest.id),
+  );
+
+  expect(isReindex).toBe(false);
+
+  await expect(
+    em.fork().findOneOrFail(ItemRequest, itemRequest.id),
+  ).resolves.toMatchObject({ state: "processing" });
+});
+
+it.for([
+  { showState: "completed", status: "continuing", expected: "ongoing" },
+  { showState: "completed", status: "ended", expected: "completed" },
+  { showState: "failed", status: "ended", expected: "failed" },
+] as const)(
+  "leaves a failed request $expected after re-indexing its $showState, $status show",
+  async (
+    { showState, status, expected },
+    {
+      em,
+      completedShowContext: { completedShow, seasons, episodes },
+      services: { indexerService },
+    },
+  ) => {
+    await em.nativeUpdate(Show, { id: completedShow.id }, { state: showState });
+    await em.nativeUpdate(
+      ItemRequest,
+      { id: completedShow.itemRequest.id },
+      { state: "failed", tvdbId: completedShow.tvdbId },
+    );
+
+    const { isReindex } = await indexerService.indexItem({
+      id: completedShow.itemRequest.id,
+      title: completedShow.title,
+      imdbId: null,
+      contentRating: "tv-14",
+      genres: [],
+      type: "show",
+      network: null,
+      status,
+      seasons: Object.fromEntries(
+        seasons.map((season) => [
+          season.number,
+          {
+            number: season.number,
+            title: null,
+            episodes: episodes
+              .filter((episode) => episode.season.id === season.id)
+              .map((episode) => ({
+                absoluteNumber: episode.absoluteNumber,
+                contentRating: "tv-14" as const,
+                number: episode.number,
+                airedAt: DateTime.utc(2020, 1, 1).toISO(),
+                title: episode.title,
+                runtime: 30,
+              })),
+          },
+        ]),
+      ),
+    });
+
+    expect(isReindex).toBe(true);
+
+    await expect(
+      em.fork().findOneOrFail(Show, completedShow.id),
+    ).resolves.toMatchObject({ state: showState, status });
+
+    await expect(
+      em.fork().findOneOrFail(ItemRequest, completedShow.itemRequest.id),
+    ).resolves.toMatchObject({ state: expected });
+  },
+);
+
+it("does not re-index a show whose request is paused", async ({
+  indexedShow,
+  factories: { showItemRequestFactory },
+  services: { indexerService },
+}) => {
+  const itemRequest = await showItemRequestFactory.createOne({
+    state: "paused",
+  });
+
+  await expect(
+    indexerService.indexItem(indexedShow(itemRequest.id)),
+  ).rejects.toThrow(MediaItemIndexErrorIncorrectState);
+});
