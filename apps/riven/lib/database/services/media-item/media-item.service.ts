@@ -16,7 +16,10 @@ import { services } from "#database/database.ts";
 import { BaseService } from "#database/services/core/base-service.ts";
 import { getRuntimeSettings } from "#utilities/runtime-settings.ts";
 
+import { pauseMediaItem } from "./utilities/pause-media-item.ts";
 import { resetMediaItem } from "./utilities/reset-media-item.ts";
+import { resumeMediaItem } from "./utilities/resume-media-item.ts";
+import { retryMediaItem } from "./utilities/retry-media-item.ts";
 
 import type { FindOneOrFailOptions } from "@mikro-orm/core";
 import type { MediaItemState } from "@repo/util-plugin-sdk/dto/enums/media-item-state.enum";
@@ -149,6 +152,24 @@ export class MediaItemService extends BaseService {
   @Transactional()
   public async resetMediaItem(target: MediaItem) {
     return resetMediaItem(this.em, target);
+  }
+
+  @EnsureRequestContext()
+  @Transactional()
+  public async retryMediaItem(target: MediaItem) {
+    return retryMediaItem(this.em, target);
+  }
+
+  @EnsureRequestContext()
+  @Transactional()
+  public async pauseMediaItem(target: MediaItem) {
+    return pauseMediaItem(this.em, target);
+  }
+
+  @EnsureRequestContext()
+  @Transactional()
+  public async resumeMediaItem(target: MediaItem) {
+    return resumeMediaItem(this.em, target);
   }
 
   @EnsureRequestContext()
