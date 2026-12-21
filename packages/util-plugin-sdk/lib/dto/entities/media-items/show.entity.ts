@@ -190,6 +190,11 @@ export class Show extends ShowLikeMediaItem {
     return count;
   }
 
+  /**
+   * Finds the seasons and episodes that still have something to process.
+   *
+   * Paused items are left out, as are episodes that have exhausted their scrape attempts.
+   */
   public async getIncompleteItems() {
     const incompleteItems = new Set<Season | Episode>();
 
@@ -197,6 +202,7 @@ export class Show extends ShowLikeMediaItem {
       where: {
         isRequested: true,
         isSpecial: false,
+        state: { $ne: "paused" },
         episodes: {
           state: {
             $in: ["indexed", "scraped"],
@@ -208,11 +214,15 @@ export class Show extends ShowLikeMediaItem {
     for (const season of incompleteSeasons) {
       const unreleasedEpisodes = await season.getUnreleasedEpisodes();
 
-      if (unreleasedEpisodes.length > 0) {
-        // For ongoing seasons, there's no point trying to download a season pack as it won't be available yet.
+      if (season.state === "failed" || unreleasedEpisodes.length > 0) {
+        // For ongoing seasons, there's no point trying to download a season pack as it won't be available yet,
+        // and a failed season has already exhausted its scrape attempts.
         // Jump directly to episode-level processing instead.
 
-        const incompleteEpisodes = await season.getIncompleteEpisodes();
+        const incompleteEpisodes = await season.getIncompleteEpisodes([
+          "indexed",
+          "scraped",
+        ]);
 
         for (const episode of incompleteEpisodes) {
           incompleteItems.add(episode);
