@@ -7,9 +7,11 @@ import { withReadContext } from "#vfs/__tests__/with-read-context.ts";
 import { ChunkMetadata } from "#vfs/schemas/chunk.schema.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { fdToCurrentStreamPositionMap } from "#vfs/utilities/file-handle-map.ts";
+import { seek } from "#vfs/utilities/seek.ts";
 
 import { waitForChunk } from "./wait-for-chunk.ts";
 
+import type { Dispatcher } from "undici";
 import type BodyReadable from "undici/types/readable.ts";
 
 const chunk = ChunkMetadata.parse({
@@ -78,6 +80,24 @@ it("returns the chunk cached by another read whilst waiting without advancing th
   expect(fdToCurrentStreamPositionMap.get(1)).toBe(100);
 });
 
+it("returns the chunk cached by another read when a third read's seek has cleared the stream position", async ({
+  createReader,
+}) => {
+  const cached = Buffer.from("cached!!");
+
+  const result = withReadContext(async () =>
+    waitForChunk(createReader(), chunk),
+  );
+
+  chunkCache.set(chunk.cacheKey, cached);
+  fdToCurrentStreamPositionMap.delete(1);
+
+  await expect(result).resolves.toStrictEqual({
+    chunk: cached,
+    fetchedFromCache: true,
+  });
+});
+
 it("aborts waiting for the chunk when a seek is detected", async ({
   createReader,
 }) => {
@@ -130,6 +150,36 @@ it("discards a chunk cached by another read when a seek is detected whilst waiti
   seekController.abort();
 
   await expect(result).rejects.toMatchObject({ name: "SeekDetectedError" });
+});
+
+it("stops waiting as for its own seek when another read's seek closes the stream", async ({
+  createReader,
+}) => {
+  const reader = Object.assign(createReader(), {
+    dump: vi.fn<() => Promise<void>>(async () => {
+      reader.destroy();
+
+      return Promise.resolve();
+    }),
+  });
+
+  const waitingRead = withReadContext(async () => waitForChunk(reader, chunk));
+
+  await withReadContext(
+    () => {
+      seek(100, 5000);
+    },
+    {
+      responsePromise: Promise.resolve({
+        body: reader,
+      } as unknown as Dispatcher.ResponseData),
+    },
+  );
+
+  await expect(waitingRead).rejects.toMatchObject({
+    name: "SeekDetectedError",
+    errorCode: Fuse.EIO,
+  });
 });
 
 it("fails with EIO when the stream is aborted before the chunk arrives", async ({

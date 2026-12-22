@@ -6,6 +6,14 @@ import {
 } from "./file-handle-map.ts";
 import { getVfsOperationContext } from "./vfs-operation-context.ts";
 
+const streamsClosedBySeek = new WeakSet();
+
+/**
+ * Whether a stream was closed because a read on the same file descriptor moved to a new position.
+ */
+export const isClosedBySeek = (stream: object) =>
+  streamsClosedBySeek.has(stream);
+
 /**
  * Handles a stream seek when reusing an existing file descriptor.
  *
@@ -25,7 +33,12 @@ export function seek(from: number, to: number) {
   );
 
   // Drain without blocking. We don't want a slow or large stream to delay the reconnect.
-  void responsePromise?.then(async ({ body }) => body.dump());
+  void responsePromise?.then(async ({ body }) => {
+    // Other reads may still be waiting on this stream, and only this read has the seek controller
+    streamsClosedBySeek.add(body);
+
+    await body.dump();
+  });
 
   fdToResponsePromiseMap.delete(fd);
   fdToCurrentStreamPositionMap.delete(fd);

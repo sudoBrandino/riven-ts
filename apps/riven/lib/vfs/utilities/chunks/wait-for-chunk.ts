@@ -7,6 +7,7 @@ import { FuseError } from "#vfs/errors/fuse-error.ts";
 import { SeekDetectedError } from "#vfs/errors/seek-detected.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { fdToCurrentStreamPositionMap } from "#vfs/utilities/file-handle-map.ts";
+import { isClosedBySeek } from "#vfs/utilities/seek.ts";
 import { getVfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
 
 import type { ChunkMetadata } from "#vfs/schemas/chunk.schema.ts";
@@ -37,11 +38,22 @@ export const waitForChunk = async (
     }
   };
 
+  // Another read on this file descriptor may seek whilst this one waits on the shared stream
+  const assertNotClosedBySeek = () => {
+    if (isClosedBySeek(reader)) {
+      throw new SeekDetectedError(
+        `Stream closed by a seek; aborting chunk request for chunk ${targetChunk.rangeLabel}`,
+      );
+    }
+  };
+
   // Check for a seek before reading, so that stream data is left for the retried read
   assertNoSeekDetected();
 
   while ((chunk = reader.read(targetChunk.size) as Buffer | null) === null) {
     assertNoSeekDetected();
+
+    assertNotClosedBySeek();
 
     if (reader.readableAborted) {
       throw new FuseError(
@@ -75,12 +87,14 @@ export const waitForChunk = async (
   // Check for a seek again in case one was detected whilst waiting for the chunk
   assertNoSeekDetected();
 
-  assert.ok(
-    context.currentStreamPosition !== undefined,
-    "Current stream position should be defined when waiting for chunk",
-  );
-
   if (!fetchedFromCache) {
+    assertNotClosedBySeek();
+
+    assert.ok(
+      context.currentStreamPosition !== undefined,
+      "Current stream position should be defined when waiting for chunk",
+    );
+
     fdToCurrentStreamPositionMap.set(
       fd,
       context.currentStreamPosition + chunk.byteLength,
