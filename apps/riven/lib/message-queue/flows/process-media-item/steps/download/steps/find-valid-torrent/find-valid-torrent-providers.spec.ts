@@ -452,14 +452,14 @@ it("asks the provider for the torrent again on the next attempt after it contrad
 });
 
 it.for([
-  { failure: "a server error", statusCode: 503, asksAgain: true },
-  { failure: "a rate limit", statusCode: 429, asksAgain: true },
-  { failure: "a timeout", statusCode: 504, asksAgain: true },
-  { failure: "a refused request", statusCode: 400, asksAgain: false },
+  { failure: "an outage", statusCode: 503, minutes: 1 },
+  { failure: "a timeout", statusCode: 504, minutes: 1 },
+  { failure: "a server error", statusCode: 500, minutes: 60 },
+  { failure: "a rate limit", statusCode: 429, minutes: 60 },
 ])(
-  "shares $failure of a download for a minute, then asks again: $asksAgain",
+  "shares $failure of a download for $minutes minutes, then asks again",
   async (
-    { statusCode, asksAgain },
+    { statusCode, minutes },
     {
       torrentFile,
       attempt,
@@ -473,26 +473,46 @@ it.for([
     mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
 
     await expect(attempt()).resolves.toBeNull();
+
+    passTime({ minutes: minutes / 2 });
+
     await expect(attempt()).resolves.toBeNull();
 
     expect(download).toHaveBeenCalledOnce();
 
-    passTime({ minutes: 1 });
+    passTime({ minutes: minutes / 2 });
 
-    const result = await attempt();
-
-    expect(result?.result.infoHash).toBe(asksAgain ? infoHash : undefined);
-    expect(download).toHaveBeenCalledTimes(asksAgain ? 2 : 1);
+    await expect(attempt()).resolves.toMatchObject({ result: { infoHash } });
 
     // A success is kept
-    passTime({ hours: 1 });
+    passTime({ hours: 2 });
 
-    await attempt();
+    await expect(attempt()).resolves.toMatchObject({ result: { infoHash } });
 
-    expect(download).toHaveBeenCalledTimes(asksAgain ? 2 : 1);
+    expect(download).toHaveBeenCalledTimes(2);
     expect(cacheCheck).toHaveBeenCalledOnce();
   },
 );
+
+it("keeps a download that the provider refused", async ({
+  attempt,
+  torrentFile,
+  passTime,
+  setup: { cacheCheck, download, infoHash, mockProviderList },
+}) => {
+  cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
+  download.mockResolvedValue({ success: false, statusCode: 400 });
+
+  mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
+
+  await expect(attempt()).resolves.toBeNull();
+
+  passTime({ hours: 2 });
+
+  await expect(attempt()).resolves.toBeNull();
+
+  expect(download).toHaveBeenCalledOnce();
+});
 
 it("keeps a download that failed for another reason", async ({
   attempt,
@@ -507,7 +527,7 @@ it("keeps a download that failed for another reason", async ({
 
   await expect(attempt()).resolves.toBeNull();
 
-  passTime({ minutes: 1 });
+  passTime({ hours: 2 });
 
   await expect(attempt()).resolves.toBeNull();
 

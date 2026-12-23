@@ -10,6 +10,7 @@ import { describeProvider } from "./describe-provider.ts";
 import { getPluginDownloadResult } from "./get-plugin-download-result.ts";
 import { getValidTorrentFiles } from "./get-valid-torrent-files.ts";
 import { isStillCached } from "./is-still-cached.ts";
+import { removeCompletedJob } from "./reusable-plugin-job.ts";
 
 import type { FindValidTorrentContext } from "#message-queue/flows/process-media-item/steps/download/steps/find-valid-torrent/find-valid-torrent.processor.ts";
 import type { ValidTorrent } from "#message-queue/flows/process-media-item/steps/download/steps/find-valid-torrent/find-valid-torrent.schema.ts";
@@ -87,7 +88,7 @@ export async function attemptProviderDownload(
       ) {
         // The provider contradicts itself, so the torrent is worth another attempt later. That attempt must reach the
         // provider, instead of reusing this result for as long as the queue keeps it.
-        await downloadJob.remove();
+        await removeCompletedJob(downloadJob);
 
         logger.info(
           `${pluginName} could not find ${infoHash}${describeProvider("via", provider)} for ${mediaItem.fullTitle}, but may still have it ready; not blacklisting it`,

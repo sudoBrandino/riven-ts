@@ -6,15 +6,15 @@ import {
 import { flow } from "#message-queue/flows/producer.ts";
 import { runSingleJob } from "#message-queue/utilities/run-single-job.ts";
 
-import { isTemporaryStatusCode } from "./is-temporary-status-code.ts";
-import { requestAgainAfterFailure } from "./request-again-after-failure.ts";
+import { getFailureReuseMinutes } from "./get-failure-reuse-minutes.ts";
+import { addReusablePluginJob } from "./reusable-plugin-job.ts";
 
 import type { JobContext } from "#message-queue/utilities/job-context.ts";
 import type { ParentOptions } from "bullmq";
 
 /**
  * Requests a download from a plugin, or reuses the result of an earlier request for the same torrent, unless that
- * failed temporarily.
+ * failed in a way that may have passed.
  *
  * @returns The result, and the job that holds it for later requests
  */
@@ -25,7 +25,7 @@ export async function getPluginDownloadResult(
   parent: ParentOptions,
   context: JobContext,
 ) {
-  const job = await requestAgainAfterFailure(
+  const job = await addReusablePluginJob(
     async () =>
       flow.addPluginJob(
         MediaItemDownloadRequestedEvent,
@@ -44,11 +44,11 @@ export async function getPluginDownloadResult(
         [],
         context,
       ),
-    // A plugin that fails, instead of returning a status code, had an answer that says the torrent is of no use
+    // A failed job is kept, because it is mostly an answer from the provider that the plugin cannot use
     async (finishedJob) =>
-      (await finishedJob.isCompleted()) &&
-      !finishedJob.returnvalue.success &&
-      isTemporaryStatusCode(finishedJob.returnvalue.statusCode),
+      (await finishedJob.isCompleted()) && !finishedJob.returnvalue.success
+        ? getFailureReuseMinutes(finishedJob.returnvalue.statusCode)
+        : null,
   );
 
   return { job, result: await runSingleJob(job) };

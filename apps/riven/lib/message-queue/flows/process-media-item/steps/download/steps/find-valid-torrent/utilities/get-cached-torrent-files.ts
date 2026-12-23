@@ -6,10 +6,15 @@ import {
 import { flow } from "#message-queue/flows/producer.ts";
 import { runSingleJob } from "#message-queue/utilities/run-single-job.ts";
 
-import { requestAgainAfterFailure } from "./request-again-after-failure.ts";
+import { addReusablePluginJob } from "./reusable-plugin-job.ts";
 
 import type { JobContext } from "#message-queue/utilities/job-context.ts";
 import type { ParentOptions } from "bullmq";
+
+/**
+ * How long a failed check is shared with other requests for the same torrents.
+ */
+const FAILED_CHECK_REUSE_MINUTES = 1;
 
 export async function getCachedTorrentFiles(
   pluginName: string,
@@ -19,7 +24,7 @@ export async function getCachedTorrentFiles(
   context: JobContext,
 ) {
   const providerLabel = provider ? ` on ${provider}` : "";
-  const job = await requestAgainAfterFailure(
+  const job = await addReusablePluginJob(
     async () =>
       flow.addPluginJob(
         MediaItemDownloadCacheCheckRequestedEvent,
@@ -35,8 +40,8 @@ export async function getCachedTorrentFiles(
         [],
         context,
       ),
-    // A plugin only fails when it got no answer from the provider
-    async (failedJob) => failedJob.isFailed(),
+    async (finishedJob) =>
+      (await finishedJob.isFailed()) ? FAILED_CHECK_REUSE_MINUTES : null,
   );
 
   return runSingleJob(job);
