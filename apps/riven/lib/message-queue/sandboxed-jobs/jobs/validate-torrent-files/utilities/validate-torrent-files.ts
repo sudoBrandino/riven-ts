@@ -43,6 +43,7 @@ const GET_VALIDATE_TORRENT_FILES_ITEM_QUERY: TypedDocumentNode<
         fullTitle
         type
         expectedFileCount
+        year
       }
 
       ... on ShowLikeMediaItem {
@@ -125,6 +126,40 @@ function logFileValidationFailure(file: TorrentFile, error: unknown) {
   );
 }
 
+function getYears(value: string) {
+  return [
+    ...value.matchAll(/(?<![\da-z])(?:19|20)\d{2}(?![\da-z]| x \d)/giu),
+  ].map(([year]) => Number(year));
+}
+
+/**
+ * Returns the years in a movie's file name, without those in its title (e.g. 1917).
+ */
+function getFileYears(fileName: string, title: string) {
+  const titleYears = new Set(getYears(title));
+
+  return getYears(fileName).filter((year) => !titleYears.has(year));
+}
+
+/**
+ * Compares the years in a file name with the movie's release year.
+ *
+ * @returns The years between the release and the closest year, or null if there is nothing to compare
+ */
+function getYearDifference(
+  item: Extract<ValidateTorrentFilesItem, { __typename: "Movie" }>,
+  file: TorrentFile,
+) {
+  const { year: releaseYear } = item;
+  const fileYears = getFileYears(file.name, item.fullTitle);
+
+  if (releaseYear == null || fileYears.length === 0) {
+    return null;
+  }
+
+  return Math.min(...fileYears.map((year) => Math.abs(year - releaseYear)));
+}
+
 function getValidMovieFiles(
   item: Extract<ValidateTorrentFilesItem, { __typename: "Movie" }>,
   itemId: UUID,
@@ -135,13 +170,25 @@ function getValidMovieFiles(
   const files = groupMap
     .values()
     .toArray()
-    .toSorted((a, b) => b.size - a.size);
+    .toSorted(
+      (a, b) =>
+        (getYearDifference(item, a) ?? Number.MAX_SAFE_INTEGER) -
+          (getYearDifference(item, b) ?? Number.MAX_SAFE_INTEGER) ||
+        b.size - a.size,
+    );
 
   for (const file of files) {
     try {
       const parseData = parseFilePath(file.path);
 
       assert.ok(parseData.type === "movie", "File must be a movie");
+
+      // Collection packs hold several movies, and the largest is often another one.
+      // Release years can differ by one between countries.
+      assert.ok(
+        (getYearDifference(item, file) ?? 0) <= 1,
+        `File must be from ${String(item.year)}`,
+      );
 
       if (
         item.runtime &&
@@ -151,8 +198,6 @@ function getValidMovieFiles(
         const bitrate = calculateAverageBitrate(file.size, item.runtime);
 
         if (scraping.minimumAverageBitrateMovies) {
-          // TODO: If this assertion fails, we can probably skip checking all other files.
-          // Average bitrate is proportional to the file size, and the files are ordered by size.
           assert.ok(
             bitrate >= scraping.minimumAverageBitrateMovies,
             `File bitrate is ${bitrate.toString()}, under the configured minimum bitrate of ${scraping.minimumAverageBitrateMovies.toString()} for movies`,
