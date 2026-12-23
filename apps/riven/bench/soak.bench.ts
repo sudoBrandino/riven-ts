@@ -1,4 +1,5 @@
 // Long random run: SOAK_MINUTES (default 1) of viewers that play, seek and read tails while the CDN misbehaves.
+import { appendFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { show, start, state } from "./harness.ts";
@@ -30,6 +31,22 @@ it("soak", { timeout: (minutes + 3) * 60_000 }, async () => {
     slowest: 0,
   };
   const samples: any[] = [];
+  // One line per minute, and one at once per failed run, so a long soak shows an error when it happens.
+  const progress = (kind: string, more: object = {}) => {
+    if (process.env.SOAK_PROGRESS)
+      appendFileSync(
+        process.env.SOAK_PROGRESS,
+        JSON.stringify({
+          at: new Date().toISOString(),
+          kind,
+          ...total,
+          mb: Math.round(total.mb),
+          rssMB: Math.round(process.memoryUsage().rss / MB),
+          ...more,
+        }) + "\n",
+      );
+  };
+  const ticker = setInterval(() => progress("minute"), 60_000);
   const viewer = async () => {
     while (Date.now() < until) {
       const f = files[rnd(files.length)]!;
@@ -49,7 +66,10 @@ it("soak", { timeout: (minutes + 3) * 60_000 }, async () => {
         total.slowest = Math.max(total.slowest, r.max);
         total.wrong += r.bad.filter((x: any) => x[3] === "WRONG").length;
         total.short += r.bad.filter((x: any) => x[3] === "short").length;
-        if ((r.nerr || r.nbad) && samples.length < 10) samples.push({ a, r });
+        if (r.nerr || r.nbad) {
+          if (samples.length < 10) samples.push({ a, r });
+          progress("ERROR", { a, r, log: state.log.slice(-20) });
+        }
       }
     }
   };
@@ -98,6 +118,8 @@ it("soak", { timeout: (minutes + 3) * 60_000 }, async () => {
     }
   };
   await Promise.all([...Array.from({ length: 6 }, viewer), trouble()]);
+  clearInterval(ticker);
+  progress("end", { seed: first });
   const errSummary: Record<string, number> = {};
   for (const l of state.log) {
     if (l.startsWith("error:")) {

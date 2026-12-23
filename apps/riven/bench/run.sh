@@ -6,5 +6,5 @@ mkdir -p bench/lib
 export LD_LIBRARY_PATH=$PWD/bench/lib
 timeout $(( ${SOAK_MINUTES:-1} * 60 + 240 )) npx vitest run --config bench/vitest.config.ts --reporter=dot "$@" > "bench/$l.txt" 2>&1; rc=$?
 grep -vE '^\s*$|stdout' "bench/$l.txt" | cut -c1-900
-for m in /tmp/riven-bench-*; do mountpoint -q "$m" && fusermount -uz "$m"; done
+grep -o ' /tmp/riven-bench-[^ ]*' /proc/mounts | while read -r m; do fusermount -uz "$m"; done
 exit $rc
