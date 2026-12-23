@@ -1,7 +1,7 @@
 import Fuse from "@zkochan/fuse-native";
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
-import Undici from "undici";
+import Undici, { request } from "undici";
 import { expect, vi } from "vitest";
 
 import { it as baseIt } from "#__tests__/test-context.ts";
@@ -620,4 +620,188 @@ it("restarts the stream from the requested chunk when a body read does not conti
     true,
   );
   expect(requestedRanges).toHaveLength(1);
+});
+
+it("continues on a new stream when the current one ends partway through a chunk", async ({
+  mockAgent,
+}) => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+  const position = 104_988_672;
+  const chunkAlignedStart = 104_071_168;
+  const streamData = randomBytes(config.chunkSize);
+  const requestedRanges: string[] = [];
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+
+  for (const data of [streamData.subarray(0, 521_907), streamData]) {
+    mockAgent
+      .get("http://example.com")
+      .intercept({ path: `/files/${fileName}` })
+      .reply(({ headers }) => {
+        requestedRanges.push(new Undici.Headers(headers).get("range") ?? "");
+
+        return { statusCode: 206, data };
+      });
+  }
+
+  // Playback is under way, so both reads wait on the same stream
+  const response = await request(`http://example.com/files/${fileName}`, {
+    headers: { range: `bytes=${chunkAlignedStart.toString()}-` },
+  });
+
+  fdToResponsePromiseMap.set(fd, Promise.resolve(response));
+  fdToCurrentStreamPositionMap.set(fd, chunkAlignedStart);
+
+  const reads = [position, position - length].map((readPosition) => {
+    const buffer = Buffer.alloc(length);
+    const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+    readSync(fileName, fd, buffer, length, readPosition, callback);
+
+    return { buffer, callback, offset: readPosition - chunkAlignedStart };
+  });
+
+  for (const { buffer, callback, offset } of reads) {
+    await vi.waitFor(() => {
+      expect(callback).toHaveBeenCalledWith(length);
+    });
+
+    expect(buffer.equals(streamData.subarray(offset, offset + length))).toBe(
+      true,
+    );
+  }
+
+  const range = `bytes=${chunkAlignedStart.toString()}-`;
+
+  expect(requestedRanges).toStrictEqual([range, range]);
+});
+
+it("does not serve or cache an incomplete chunk when the new stream is cut short too", async ({
+  mockAgent,
+}) => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+
+  mockAgent
+    .get("http://example.com")
+    .intercept({ path: `/files/${fileName}` })
+    .reply(206, randomBytes(521_907))
+    .times(2);
+
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(fileName, fd, Buffer.alloc(length), length, 104_988_672, callback);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+  });
+
+  expect(chunkCache.size).toBe(0);
+});
+
+it("fails instead of serving an error page as the file's contents", async ({
+  mockAgent,
+}) => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+  const position = 104_988_672;
+  const streamData = randomBytes(config.chunkSize);
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+
+  const pool = mockAgent.get("http://example.com");
+
+  pool
+    .intercept({ path: `/files/${fileName}` })
+    .reply(403, Buffer.alloc(config.chunkSize, "expired"));
+  pool.intercept({ path: `/files/${fileName}` }).reply(206, streamData);
+
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(fileName, fd, Buffer.alloc(length), length, position, callback);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+  });
+
+  expect(chunkCache.size).toBe(0);
+
+  // The failed request must not be kept for later reads of the same file descriptor
+  const retryCallback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(fileName, fd, Buffer.alloc(length), length, position, retryCallback);
+
+  await vi.waitFor(() => {
+    expect(retryCallback).toHaveBeenCalledWith(length);
+  });
+});
+
+it("does not cache a header that was cut short", async ({ mockAgent }) => {
+  const { readSync } = await import("./read.ts");
+
+  mockAgent
+    .get("http://example.com")
+    .intercept({ path: `/files/${fileName}` })
+    .reply(206, randomBytes(1000));
+
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(fileName, 0, Buffer.alloc(64), 64, 0, callback);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+  });
+
+  expect(chunkCache.size).toBe(0);
+});
+
+it("keeps chunks in file order when a later one was already cached", async ({
+  setupRangeInterceptor,
+  mockAgent,
+}) => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+  const chunkStart = 104_071_168;
+  const nextChunkStart = chunkStart + config.chunkSize;
+  const nextChunk = randomBytes(config.chunkSize);
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+  chunkCache.set(
+    createChunkCacheKey(
+      fileName,
+      nextChunkStart,
+      nextChunkStart + config.chunkSize - 1,
+    ),
+    nextChunk,
+  );
+
+  const responseBuffer = setupRangeInterceptor(mockAgent, [
+    chunkStart,
+    undefined,
+  ]);
+  const offset = config.chunkSize - 65_536;
+  const buffer = Buffer.alloc(length);
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(fileName, fd, buffer, length, chunkStart + offset, callback);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(length);
+  });
+
+  expect(
+    buffer.equals(
+      Buffer.concat([responseBuffer, nextChunk]).subarray(
+        offset,
+        offset + length,
+      ),
+    ),
+  ).toBe(true);
 });
