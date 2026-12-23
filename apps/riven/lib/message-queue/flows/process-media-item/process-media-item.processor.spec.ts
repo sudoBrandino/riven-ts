@@ -1,4 +1,7 @@
-import { MediaItem } from "@repo/util-plugin-sdk/dto/entities";
+import {
+  BlacklistedStream,
+  MediaItem,
+} from "@repo/util-plugin-sdk/dto/entities";
 
 import { DelayedError, UnrecoverableError, WaitingChildrenError } from "bullmq";
 import { DateTime } from "luxon";
@@ -337,5 +340,43 @@ it("fails when the item does not exist", async ({
 
   await expect(processJob(job)).rejects.toThrow(
     new UnrecoverableError(`Media item with ID ${id} not found`),
+  );
+});
+
+it("looks for the episodes one by one when every stream of a season is blacklisted", async ({
+  em,
+  createProcessorJob,
+  processJob,
+  mockFlowProcessorContext,
+  factories: { streamFactory },
+  flowAddSpy,
+  season,
+}) => {
+  const stream = await streamFactory.createOne();
+
+  em.persist(season);
+  em.create(BlacklistedStream, {
+    stream,
+    mediaItem: season,
+    plugin: "test-plugin",
+    provider: "test-provider",
+  });
+  season.streams.add(stream);
+
+  await em.flush();
+
+  expect(season.state).toBe("indexed");
+
+  const job = await createProcessorJob(season, { step: "download" });
+
+  await expect(processJob(job)).rejects.toBeInstanceOf(UnrecoverableError);
+
+  expect(flowAddSpy).not.toHaveBeenCalled();
+  expect(mockFlowProcessorContext.sendEvent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      // The main runner answers this event by enqueueing the season's episodes
+      type: "riven.media-item.download.error",
+      item: expect.objectContaining({ id: season.id }) as unknown,
+    }),
   );
 });

@@ -41,6 +41,19 @@ export class DownloaderService extends BaseService {
     return item;
   }
 
+  /**
+   * Returns a scraped show or season that has nothing left to download because all of its streams are blacklisted.
+   */
+  @CreateRequestContext()
+  public async getItemWithoutStreams(id: UUID) {
+    const item = await this.em.getRepository(MediaItem).findOneOrFail(id);
+
+    return (item instanceof Show || item instanceof Season) &&
+      item.state === "indexed"
+      ? item
+      : null;
+  }
+
   @CreateRequestContext()
   @Transactional()
   public async downloadItem(

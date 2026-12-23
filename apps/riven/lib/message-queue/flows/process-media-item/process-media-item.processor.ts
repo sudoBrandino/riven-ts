@@ -19,6 +19,7 @@ import { enqueueDownloadItem } from "./steps/download/enqueue-download-item.ts";
 import { enqueueScrapeItem } from "./steps/scrape/enqueue-scrape-item.ts";
 import { validateDownload } from "./steps/validate-download/validate-download.ts";
 import { assertScrapeSucceeded } from "./steps/validate-scrape/assert-scrape-succeeded.ts";
+import { assertHasStreams } from "./utilities/assert-has-streams.ts";
 import { assertMediaItemExists } from "./utilities/assert-media-item-exists.ts";
 import { countFailedChildren } from "./utilities/count-failed-children.ts";
 
@@ -42,6 +43,7 @@ export const processMediaItemProcessor =
           postProcessingService,
         },
         plugins,
+        sendEvent,
       },
     ) => {
       await assertMediaItemExists(mediaItemService, job.data.mediaItem.id);
@@ -97,6 +99,12 @@ export const processMediaItemProcessor =
               break;
             }
             case "download": {
+              await assertHasStreams(
+                job.data.mediaItem.id,
+                downloaderService,
+                sendEvent,
+              );
+
               const itemToDownload = await downloaderService.getItemToDownload(
                 job.data.mediaItem.id,
               );
