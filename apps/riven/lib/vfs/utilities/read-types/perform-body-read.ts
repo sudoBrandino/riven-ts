@@ -20,17 +20,44 @@ import type { MediaFileHandleMetadata } from "#vfs/utilities/file-handle-map.ts"
 import type { Dispatcher } from "undici";
 
 /**
- * Waits for a chunk, continuing on a new stream once if the current one is lost.
+ * Takes a chunk from the stream, unless another read has cached it by now.
+ *
+ * Chunks that came from the cache are still in the stream, so its position is checked for each chunk.
+ */
+async function takeChunk(
+  body: Dispatcher.ResponseData["body"],
+  targetChunk: ChunkMetadata,
+) {
+  const {
+    context: { currentStreamPosition },
+  } = getVfsOperationContext("read");
+  const cachedChunk = chunkCache.get(targetChunk.cacheKey);
+
+  if (cachedChunk) {
+    return { chunk: cachedChunk, fetchedFromCache: true };
+  }
+
+  const [start] = targetChunk.range;
+
+  if (currentStreamPosition !== undefined && currentStreamPosition !== start) {
+    seek(currentStreamPosition, start);
+  }
+
+  return waitForChunk(body, targetChunk);
+}
+
+/**
+ * Reads a chunk, continuing on a new stream once if the current one is lost.
  */
 async function readChunk(
   fileHandle: MediaFileHandleMetadata,
   body: Dispatcher.ResponseData["body"],
   targetChunk: ChunkMetadata,
 ) {
-  const { fd, context } = getVfsOperationContext("read");
+  const { fd } = getVfsOperationContext("read");
 
   try {
-    return { ...(await waitForChunk(body, targetChunk)), body };
+    return { ...(await takeChunk(body, targetChunk)), body };
   } catch (error) {
     // A file that was closed in the meantime needs no new stream
     if (!(error instanceof StreamLostError) || !fdToFileHandleMeta.has(fd)) {
@@ -43,27 +70,9 @@ async function readChunk(
     body,
     targetChunk.range[0],
   );
-  const cachedChunk = chunkCache.get(targetChunk.cacheKey);
-
-  // Another read may have taken the chunk from the new stream already
-  if (cachedChunk) {
-    return {
-      chunk: cachedChunk,
-      fetchedFromCache: true,
-      body: replacement.body,
-    };
-  }
-
-  assert.ok(
-    context.currentStreamPosition === targetChunk.range[0],
-    new FuseError(
-      Fuse.EIO,
-      `Another read moved the new stream away from chunk ${targetChunk.rangeLabel}`,
-    ),
-  );
 
   return {
-    ...(await waitForChunk(replacement.body, targetChunk)),
+    ...(await takeChunk(replacement.body, targetChunk)),
     body: replacement.body,
   };
 }

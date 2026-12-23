@@ -30,8 +30,12 @@ const ignoreFailedRequest = () => undefined;
 export function seek(from: number, to: number) {
   const {
     fd,
-    context: { responsePromise, seekController },
+    context: { responsePromise: initialResponsePromise, seekController },
   } = getVfsOperationContext("read");
+
+  // The stream may have been replaced since the read started
+  const responsePromise =
+    fdToResponsePromiseMap.get(fd) ?? initialResponsePromise;
 
   logger.debug(
     `Seeking to new start position for fd ${fd.toString()} (${from.toString()} -> ${to.toString()})`,
