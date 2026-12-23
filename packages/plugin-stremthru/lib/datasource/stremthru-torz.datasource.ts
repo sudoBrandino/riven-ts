@@ -68,9 +68,21 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
   readonly #directLinkStores = new Set<Store>(["premiumize", "debridlink"]);
 
   /**
+   * Stores whose links point to a file by its position in the torrent.
+   *
+   * The files of a torrent can be reordered after it was downloaded, which makes a saved link point to another file.
+   */
+  readonly #positionalLinkStores = new Set<Store>(["torbox"]);
+
+  /**
    * How long to wait for a store to say whether it still has a torrent.
    */
   readonly #torrentLookupTimeoutMs = 5000;
+
+  /**
+   * How long to wait for the current files of a torrent. Someone is waiting for the file to open.
+   */
+  readonly #torrentFilesTimeoutMs = 3000;
 
   #buildCommonHeaders(store: Store) {
     return {
@@ -266,26 +278,37 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
   }
 
   /**
+   * Requests a torrent without using the queue, which would retry the request for up to 30 seconds
+   * and hold up other requests to StremThru.
+   */
+  async #lookUpTorrent(id: string, store: Store, timeoutMs: number) {
+    return fetch(
+      new URL(`v0/store/torz/${encodeURIComponent(id)}`, this.baseURL),
+      {
+        headers: {
+          ...this.#buildCommonHeaders(store),
+          ...this.#buildAuthorizationHeader(store),
+          "user-agent": `Riven StremThru/${packageJson.version}`,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+    );
+  }
+
+  /**
    * Asks a store whether it can no longer serve a torrent.
    *
    * Only a definite answer from the store counts. If the lookup fails in any way, the torrent is assumed to be fine,
    * so that an outage is never mistaken for a dead torrent.
    *
-   * The request skips the queue, which would retry it for up to 30 seconds, hold up other requests to StremThru,
-   * and drop the error body that tells a missing torrent apart from a missing route.
+   * The queue would drop the error body that tells a missing torrent apart from a missing route.
    */
   public async isTorrentGone(id: string, store: Store) {
     try {
-      const response = await fetch(
-        new URL(`v0/store/torz/${encodeURIComponent(id)}`, this.baseURL),
-        {
-          headers: {
-            ...this.#buildCommonHeaders(store),
-            ...this.#buildAuthorizationHeader(store),
-            "user-agent": `Riven StremThru/${packageJson.version}`,
-          },
-          signal: AbortSignal.timeout(this.#torrentLookupTimeoutMs),
-        },
+      const response = await this.#lookUpTorrent(
+        id,
+        store,
+        this.#torrentLookupTimeoutMs,
       );
       const body: unknown = await response.json();
 
@@ -404,18 +427,66 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
     return file.link;
   }
 
+  /**
+   * Finds the current download URL of an entry's file, in case the store has reordered the torrent's files.
+   *
+   * The saved download URL is used if the file can't be identified with certainty.
+   */
+  async #getCurrentDownloadUrl(mediaEntry: MediaEntry, store: Store) {
+    const { downloadUrl, fileSize, originalFilename, providerDownloadId } =
+      mediaEntry;
+
+    if (!providerDownloadId || !this.#positionalLinkStores.has(store)) {
+      return downloadUrl;
+    }
+
+    try {
+      const response = await this.#lookUpTorrent(
+        providerDownloadId,
+        store,
+        this.#torrentFilesTimeoutMs,
+      );
+      const { data } = GetTorrentResponse.parse(await response.json());
+      const links = (data?.files ?? [])
+        .filter(
+          ({ name, size }) => name === originalFilename && size === fileSize,
+        )
+        .map(({ link }) => link);
+
+      const [currentLink] = links;
+
+      if (!currentLink || links.length > 1 || currentLink === downloadUrl) {
+        return downloadUrl;
+      }
+
+      this.logger.warn(
+        `[${this.serviceName}] ${store} has reordered the files of torrent ${providerDownloadId}; using the current position of ${originalFilename}`,
+      );
+
+      return currentLink;
+    } catch (error) {
+      this.logger.debug(
+        `[${this.serviceName}] Unable to look up the files of torrent ${providerDownloadId} on ${store}: ${String(error)}`,
+      );
+
+      return downloadUrl;
+    }
+  }
+
   async #generateStreamLinkFromDownloadUrl(
     mediaEntry: MediaEntry,
     store: Store,
   ) {
-    if (!mediaEntry.downloadUrl) {
+    const downloadUrl = await this.#getCurrentDownloadUrl(mediaEntry, store);
+
+    if (!downloadUrl) {
       throw new Error(
         `Media entry ${mediaEntry.id} does not have a download URL`,
       );
     }
 
     const response = await this.post<unknown>("v0/store/torz/link/generate", {
-      body: JSON.stringify({ link: mediaEntry.downloadUrl }),
+      body: JSON.stringify({ link: downloadUrl }),
       headers: this.#buildCommonHeaders(store),
     });
 
