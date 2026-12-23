@@ -11,17 +11,10 @@ import type { MediaFileHandleMetadata } from "#vfs/utilities/file-handle-map.ts"
  */
 const pendingLinks = new Map<string, Promise<string>>();
 
-async function requestNewLink(
-  { mediaEntryId, fileBaseName }: MediaFileHandleMetadata,
-  rejectedUrl: string,
-) {
-  const cachedLink = await services.streamService.getStreamLink(mediaEntryId);
-
-  // The file has been opened again since the link expired
-  if (cachedLink && cachedLink !== rejectedUrl) {
-    return cachedLink;
-  }
-
+async function requestNewLink({
+  mediaEntryId,
+  fileBaseName,
+}: MediaFileHandleMetadata) {
   await services.streamService.clearStreamLink(mediaEntryId);
 
   logger.verbose(
@@ -54,7 +47,21 @@ export async function refreshStreamLink(
     return pendingLink;
   }
 
-  const newLink = requestNewLink(fileHandle, rejectedUrl);
+  const cachedLink = await services.streamService.getStreamLink(mediaEntryId);
+
+  // The file was opened again since the link expired; try that link before requesting a new one
+  // and without starting the retry cooldown in case it has expired too
+  if (cachedLink && cachedLink !== rejectedUrl) {
+    return cachedLink;
+  }
+
+  const concurrentLink = pendingLinks.get(mediaEntryId);
+
+  if (concurrentLink) {
+    return concurrentLink;
+  }
+
+  const newLink = requestNewLink(fileHandle);
 
   pendingLinks.set(mediaEntryId, newLink);
 

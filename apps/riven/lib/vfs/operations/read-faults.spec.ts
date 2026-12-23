@@ -105,8 +105,8 @@ const it = baseIt.extend("file", async ({}, { onCleanup }) => {
     });
   };
 
-  const read = async (fd: number, position: number) => {
-    const buffer = Buffer.alloc(readLength);
+  const read = async (fd: number, position: number, length = readLength) => {
+    const buffer = Buffer.alloc(length);
 
     // Reads near the previous position are part of playback, which uses the stream
     if (!fdToPreviousReadPositionMap.has(fd)) {
@@ -114,14 +114,14 @@ const it = baseIt.extend("file", async ({}, { onCleanup }) => {
     }
 
     const result = await new Promise<number | undefined>((resolve) => {
-      readSync("/movies/movie.mkv", fd, buffer, readLength, position, resolve);
+      readSync("/movies/movie.mkv", fd, buffer, length, position, resolve);
     });
 
     return {
       result,
       buffer,
       isCorrect: buffer.equals(
-        fileContents.subarray(position, position + readLength),
+        fileContents.subarray(position, position + length),
       ),
     };
   };
@@ -269,6 +269,30 @@ it("uses the new stream link of a file that was opened again since", async ({
   expect(runSingleJob).not.toHaveBeenCalled();
 });
 
+it("requests a fresh link when the cached link from another open has also expired", async ({
+  file,
+  services: { streamService },
+}) => {
+  await streamService.saveStreamLink(
+    file.mediaEntryId,
+    file.createLink("second"),
+    60,
+  );
+
+  file.handler.mockImplementation(({ link, response, serve }) => {
+    if (link === "third") {
+      serve();
+    } else {
+      response.writeHead(403).end("expired");
+    }
+  });
+  vi.mocked(runSingleJob).mockResolvedValue(file.createLink("third"));
+
+  await expect(file.read(1, 5 * megabyte)).resolves.toStrictEqual(success);
+
+  expect(runSingleJob).toHaveBeenCalledOnce();
+});
+
 it("does not request a new stream link for every read when that fails", async ({
   file,
 }) => {
@@ -332,17 +356,56 @@ it("finishes a slow download of the footer after the read that needed it has tim
   expect(file.requests).toHaveLength(1);
 });
 
-it("requests the footer again when it stops arriving", async ({ file }) => {
+it("retries the footer when it stops arriving mid-download", async ({
+  file,
+}) => {
   const position = fileContents.length - readLength;
 
   file.handler.mockImplementationOnce(({ response, start }) => {
     response.writeHead(206).write(fileContents.subarray(start, start + 1000));
   });
 
+  await expect(file.read(1, position)).resolves.toStrictEqual(success);
+
+  expect(file.requests).toHaveLength(2);
+});
+
+it("requests the footer again on a later read when every retry stops arriving", async ({
+  file,
+}) => {
+  const position = fileContents.length - readLength;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    file.handler.mockImplementationOnce(({ response, start }) => {
+      response.writeHead(206).write(fileContents.subarray(start, start + 1000));
+    });
+  }
+
   await expect(file.read(1, position)).resolves.toMatchObject({
     result: Fuse.EIO,
   });
   await expect(file.read(1, position)).resolves.toStrictEqual(success);
+});
+
+it("retries a discrete scan read when the connection is cut mid-response", async ({
+  file,
+}) => {
+  const position = 10 * megabyte;
+  const scanLength = 65_536;
+
+  // Jump far with a sub-block read so detectReadType selects general-scan
+  fdToPreviousReadPositionMap.set(1, 0);
+
+  file.handler.mockImplementationOnce(({ response, start }) => {
+    response.writeHead(206).end(fileContents.subarray(start, start + 1000));
+  });
+
+  await expect(file.read(1, position, scanLength)).resolves.toMatchObject({
+    result: scanLength,
+    isCorrect: true,
+  });
+
+  expect(file.requests).toHaveLength(2);
 });
 
 it("leaves the buffer alone when the data arrives after the read has timed out", async ({
