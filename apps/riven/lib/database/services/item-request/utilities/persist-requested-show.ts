@@ -24,6 +24,31 @@ function mergeRequestedSeasons(
   return requestedSeasons ?? existingSeasons ?? null;
 }
 
+/**
+ * Seasons in the request that the existing request does not cover yet.
+ *
+ * Indexing clears the season list of a request that covers the whole show, so
+ * a missing list stands for every season except the specials.
+ */
+async function getUncoveredSeasons(
+  existingItem: ItemRequest | null,
+  requestedSeasons: number[] | null | undefined,
+) {
+  const requestedSeasonsSet = new Set(requestedSeasons);
+
+  if (!existingItem || existingItem.seasons) {
+    return requestedSeasonsSet.difference(new Set(existingItem?.seasons));
+  }
+
+  const hasNewSpecials =
+    requestedSeasonsSet.has(0) &&
+    (await existingItem.seasonItems.loadCount({
+      where: { number: 0, isRequested: true },
+    })) === 0;
+
+  return new Set(hasNewSpecials ? [0] : []);
+}
+
 async function markSeasonsAsRequested(
   em: EntityManager,
   itemRequest: ItemRequest,
@@ -61,26 +86,18 @@ export async function persistRequestedShow(
     ],
   });
 
-  const existingItemSeasonsSet = new Set(existingItem?.seasons);
-  const requestedItemSeasonsSet = new Set(item.seasons);
-  const requestedSeasonsDifference = requestedItemSeasonsSet.difference(
-    existingItemSeasonsSet,
+  const uncoveredSeasons = await getUncoveredSeasons(
+    existingItem,
+    item.seasons,
   );
 
-  const isIdenticalPartialRequest = Boolean(
-    existingItem?.seasons &&
-    item.seasons &&
-    requestedSeasonsDifference.size === 0,
-  );
-
-  const isIdenticalCompleteRequest = Boolean(
-    existingItem && !existingItem.seasons && !item.seasons,
-  );
-
-  if (
+  const isAlreadyRequested = Boolean(
     existingItem &&
-    (isIdenticalPartialRequest || isIdenticalCompleteRequest)
-  ) {
+    uncoveredSeasons.size === 0 &&
+    (item.seasons ?? !existingItem.seasons),
+  );
+
+  if (existingItem && isAlreadyRequested) {
     throw new ItemRequestCreateErrorConflict({
       item: existingItem,
     });
@@ -103,11 +120,7 @@ export async function persistRequestedShow(
     item.seasons,
   );
 
-  if (
-    existingItem &&
-    itemRequest.seasons &&
-    requestedSeasonsDifference.size > 0
-  ) {
+  if (existingItem && itemRequest.seasons && uncoveredSeasons.size > 0) {
     await markSeasonsAsRequested(em, existingItem, itemRequest.seasons);
   }
 

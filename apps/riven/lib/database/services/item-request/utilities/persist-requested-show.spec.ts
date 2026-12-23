@@ -118,3 +118,23 @@ it("adds newly requested seasons to an existing request and marks them as reques
     }),
   ).resolves.toBe(0);
 });
+
+it("rejects a request for specific seasons when the whole show is requested already", async ({
+  services: { itemRequestService },
+}) => {
+  await itemRequestService.requestShow({ tvdbId: "121361" });
+
+  await expect(
+    itemRequestService.requestShow({ tvdbId: "121361", seasons: [1, 2, 9] }),
+  ).rejects.toThrow(ItemRequestCreateErrorConflict);
+});
+
+it("still adds the specials to a request for the whole show", async ({
+  services: { itemRequestService },
+}) => {
+  await itemRequestService.requestShow({ tvdbId: "121361" });
+
+  await expect(
+    itemRequestService.requestShow({ tvdbId: "121361", seasons: [0, 1] }),
+  ).resolves.toMatchObject({ requestType: "update" });
+});
