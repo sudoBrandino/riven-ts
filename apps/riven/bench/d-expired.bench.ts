@@ -42,3 +42,31 @@ it("two viewers of one file, link expires", async () => {
   r.forEach((x) => x.resume());
   show("expired link, two viewers", await Promise.all(r.map((x) => x.done)));
 });
+it("stale cached link from another open also expired", async () => {
+  const f = await b.file(4, 400 * MB);
+  const r1 = b.reader({
+    kind: "pause",
+    ...f,
+    first: 4 * MB,
+    resume: 100 * MB,
+    len: 10 * MB,
+  });
+  await r1.isPaused;
+  const t1 = b.token(4)!;
+  await b.ctl({ op: "expire", token: t1, cut: true });
+  state.links.delete("4");
+  const r2 = b.reader({
+    kind: "pause",
+    ...f,
+    first: 4 * MB,
+    resume: 200 * MB,
+    len: 10 * MB,
+  });
+  await r2.isPaused;
+  const t2 = b.token(4)!;
+  await b.ctl({ op: "expire", token: t2, cut: true });
+  state.linkRequests = 0;
+  r1.resume();
+  r2.resume();
+  show("expired link, stale cache", await Promise.all([r1.done, r2.done]));
+});

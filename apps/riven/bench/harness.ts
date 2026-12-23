@@ -9,6 +9,7 @@ import { vi } from "vitest";
 const S = vi.hoisted(() => ({
   entries: new Map<string, any>(),
   links: new Map<string, string>(),
+  issuedAt: new Map<string, number>(),
   issue: null as any,
   log: [] as string[],
   linkRequests: 0,
@@ -106,6 +107,7 @@ export async function start() {
   S.issue = async (id: string) => {
     const t = `t${++n}`;
     await ctl({ op: "token", token: t, valid: true });
+    S.issuedAt.set(id, Date.now());
     return `http://127.0.0.1:${port}/f/${id}/${t}`;
   };
   return {

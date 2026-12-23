@@ -78,7 +78,12 @@ it("soak", { timeout: (minutes + 3) * 60_000 }, async () => {
           ms: 60_000,
           times: 1,
         });
-      if (k === 2 && b.token(id)) {
+      // Stay outside config.streamLinkRetrySeconds (10 s) from link issue so soak tests real expirations, not the anti-flood cooldown
+      if (
+        k === 2 &&
+        b.token(id) &&
+        Date.now() - (state.issuedAt.get(String(id)) ?? 0) >= 12_000
+      ) {
         await b.ctl({ op: "expire", token: b.token(id), cut: rnd(2) === 1 });
         if (rnd(2)) state.links.delete(String(id));
       }
@@ -93,12 +98,23 @@ it("soak", { timeout: (minutes + 3) * 60_000 }, async () => {
     }
   };
   await Promise.all([...Array.from({ length: 6 }, viewer), trouble()]);
+  const errSummary: Record<string, number> = {};
+  for (const l of state.log) {
+    if (l.startsWith("error:")) {
+      const k = l
+        .replace(/\[.*?\]/g, "")
+        .replace(/bytes=\d+-\d*/g, "bytes=X")
+        .replace(/\d+/g, "N");
+      errSummary[k] = (errSummary[k] ?? 0) + 1;
+    }
+  }
   show("soak", {
     seed: first,
     minutes,
     ...total,
     mb: Math.round(total.mb),
     rssMB: Math.round(process.memoryUsage().rss / MB),
+    errSummary,
     samples,
   });
   expect(total.reads).toBeGreaterThan(0);
