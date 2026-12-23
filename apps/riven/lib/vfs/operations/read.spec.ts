@@ -1,6 +1,8 @@
 import Fuse from "@zkochan/fuse-native";
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import Undici, { request } from "undici";
 import { expect, vi } from "vitest";
 
@@ -837,4 +839,64 @@ it("does not open a new stream for a file that was closed while reading", async 
   });
 
   expect(requests).toBe(1);
+});
+
+it("does not mistake one chunk for the next when another file descriptor caches it first", async () => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+  const chunkStart = 104_071_168;
+  const nextChunkStart = chunkStart + config.chunkSize;
+  const firstChunk = randomBytes(config.chunkSize);
+  const nextChunkKey = createChunkCacheKey(
+    fileName,
+    nextChunkStart,
+    nextChunkStart + config.chunkSize - 1,
+  );
+  const body = Object.assign(
+    new Readable({
+      read() {
+        /* data is pushed below */
+      },
+    }),
+    { dump: vi.fn<() => Promise<void>>().mockResolvedValue() },
+  );
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+  fdToCurrentStreamPositionMap.set(fd, chunkStart);
+  fdToResponsePromiseMap.set(
+    fd,
+    Promise.resolve({ body } as unknown as Undici.Dispatcher.ResponseData),
+  );
+
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  // This read needs the end of the first chunk and the start of the next one
+  readSync(
+    fileName,
+    fd,
+    Buffer.alloc(length),
+    length,
+    nextChunkStart - 65_536,
+    callback,
+  );
+
+  await sleep(20);
+
+  chunkCache.set(
+    createChunkCacheKey(fileName, chunkStart, nextChunkStart - 1),
+    firstChunk,
+  );
+
+  await sleep(20);
+
+  // The stream is still at the first chunk
+  body.push(firstChunk);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+  });
+
+  expect(chunkCache.has(nextChunkKey)).toBe(false);
+  expect(body.dump).toHaveBeenCalledOnce();
 });
