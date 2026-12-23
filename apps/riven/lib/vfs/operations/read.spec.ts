@@ -1,9 +1,7 @@
 import Fuse from "@zkochan/fuse-native";
 import { Buffer } from "node:buffer";
-import { randomBytes } from "node:crypto";
-import { Readable } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
-import Undici, { request } from "undici";
+import { randomBytes, randomUUID } from "node:crypto";
+import Undici from "undici";
 import { expect, vi } from "vitest";
 
 import { it as baseIt } from "#__tests__/test-context.ts";
@@ -12,19 +10,16 @@ import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { calculateFileChunks } from "#vfs/utilities/chunks/calculate-file-chunks.ts";
 import { createChunkCacheKey } from "#vfs/utilities/chunks/create-chunk-cache-key.ts";
 import {
-  fdToCurrentStreamPositionMap,
   fdToFileHandleMeta,
+  fdToFileStreamMap,
   fdToPreviousReadPositionMap,
-  fdToResponsePromiseMap,
   mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
-import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
-import { withVfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
 
-import type { VfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
 import type { MockAgent } from "undici";
 
 const fileName = "movie.mkv";
+const mediaEntryId = randomUUID();
 
 const it = baseIt.extend(
   "setupRangeInterceptor",
@@ -65,8 +60,7 @@ const it = baseIt.extend(
 
 it.beforeEach(() => {
   fdToFileHandleMeta.clear();
-  fdToResponsePromiseMap.clear();
-  fdToCurrentStreamPositionMap.clear();
+  fdToFileStreamMap.clear();
   mediaEntryIdToFileChunkCalculationsMap.clear();
   fdToPreviousReadPositionMap.clear();
 
@@ -77,13 +71,13 @@ it.beforeEach(() => {
     fileSize,
     filePath: `/files/${fileName}`,
     fileBaseName: fileName,
-    mediaEntryId: fileName,
+    mediaEntryId,
     url: `http://example.com/files/${fileName}`,
   });
 
   mediaEntryIdToFileChunkCalculationsMap.set(
-    fileName,
-    calculateFileChunks(fileName, fileSize),
+    mediaEntryId,
+    calculateFileChunks(mediaEntryId, fileSize),
   );
 
   chunkCache.clear();
@@ -96,7 +90,7 @@ it("fetches the header chunk if the requested range is entirely within the heade
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntryId);
 
   expect.assert(fileChunkCalculations);
 
@@ -127,7 +121,7 @@ it("fetches the footer chunk if the requested range is entirely within the foote
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntryId);
 
   expect.assert(fileChunkCalculations);
 
@@ -166,7 +160,7 @@ it("correctly calculates offsets when copying chunk data into the buffer", async
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntryId);
 
   expect.assert(fileChunkCalculations);
 
@@ -206,7 +200,7 @@ it("offsets the first chunk by the size of the header chunk", async ({
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntryId);
 
   expect.assert(fileChunkCalculations);
 
@@ -248,7 +242,7 @@ it("reads data across multiple chunks, utilising the chunk cache where possible"
   );
 
   chunkCache.set(
-    createChunkCacheKey(fileName, 0, config.headerSize - 1),
+    createChunkCacheKey(mediaEntryId, 0, config.headerSize - 1),
     cachedChunk,
   );
 
@@ -278,7 +272,7 @@ it("reads data across multiple chunks, utilising the chunk cache where possible"
   expect(
     chunkCache.has(
       createChunkCacheKey(
-        fileName,
+        mediaEntryId,
         config.headerSize,
         config.headerSize + config.chunkSize - 1,
       ),
@@ -364,23 +358,6 @@ it("saves a copy of each chunk to the cache when reading during playback within 
     104_071_168 + config.chunkSize - 1,
   ] as const;
 
-  const fileHandle = fdToFileHandleMeta.get(0);
-
-  expect.assert(fileHandle?.type === "media");
-
-  withVfsOperationContext(
-    {
-      operationName: "read",
-      fd,
-    } as Extract<VfsOperationContext, { operationName: "read" }>,
-    () => {
-      fdToResponsePromiseMap.set(
-        fd,
-        createStreamRequest(fileHandle.url, [firstChunkRange[0], undefined]),
-      );
-    },
-  );
-
   const bytesRead1 = await new Promise<number | undefined>((resolve) => {
     readSync(fileName, fd, Buffer.alloc(length), length, position, resolve);
   });
@@ -401,7 +378,7 @@ it("saves a copy of each chunk to the cache when reading during playback within 
   expect(bytesRead2).toBe(length);
 
   const firstCachedChunk = chunkCache.get(
-    createChunkCacheKey(fileName, firstChunkRange[0], firstChunkRange[1]),
+    createChunkCacheKey(mediaEntryId, firstChunkRange[0], firstChunkRange[1]),
   );
 
   const secondChunkRange = [
@@ -410,7 +387,7 @@ it("saves a copy of each chunk to the cache when reading during playback within 
   ] as const;
 
   const secondCachedChunk = chunkCache.get(
-    createChunkCacheKey(fileName, secondChunkRange[0], secondChunkRange[1]),
+    createChunkCacheKey(mediaEntryId, secondChunkRange[0], secondChunkRange[1]),
   );
 
   expect.assert(firstCachedChunk);
@@ -428,7 +405,7 @@ it("serves reads from the chunk cache without requesting the stream", async ({
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntryId);
 
   expect.assert(fileChunkCalculations);
 
@@ -537,7 +514,7 @@ it("returns no bytes when the stream request is aborted", async ({
   const { readSync } = await import("./read.ts");
 
   const fileChunkCalculations =
-    mediaEntryIdToFileChunkCalculationsMap.get(fileName);
+    mediaEntryIdToFileChunkCalculationsMap.get(mediaEntryId);
 
   expect.assert(fileChunkCalculations);
 
@@ -570,60 +547,6 @@ it("fails with EIO when reading from beyond the end of the file", async () => {
   });
 });
 
-it("restarts the stream from the requested chunk when a body read does not continue from the current stream position", async ({
-  mockAgent,
-}) => {
-  const { readSync } = await import("./read.ts");
-  const fd = 0;
-  const length = 131_072;
-  const position = 104_988_672;
-  const chunkAlignedStart = 104_071_168;
-  const streamData = randomBytes(config.chunkSize * 2);
-  const requestedRanges: string[] = [];
-
-  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
-  fdToCurrentStreamPositionMap.set(fd, config.chunkSize * 50);
-
-  mockAgent
-    .get("http://example.com")
-    .intercept({ path: `/files/${fileName}` })
-    .reply(({ headers }) => {
-      requestedRanges.push(new Undici.Headers(headers).get("range") ?? "");
-
-      return { statusCode: 206, data: streamData };
-    });
-
-  const seekCallback = vi.fn<Parameters<typeof readSync>[5]>();
-
-  readSync(fileName, fd, Buffer.alloc(length), length, position, seekCallback);
-
-  // The seek fails the read so the mount retries it against the restarted stream
-  await vi.waitFor(() => {
-    expect(seekCallback).toHaveBeenCalledWith(Fuse.EIO);
-  });
-
-  expect(requestedRanges).toStrictEqual([
-    `bytes=${chunkAlignedStart.toString()}-`,
-  ]);
-  expect(fdToCurrentStreamPositionMap.get(fd)).toBe(chunkAlignedStart);
-
-  const buffer = Buffer.alloc(length);
-  const retryCallback = vi.fn<Parameters<typeof readSync>[5]>();
-
-  readSync(fileName, fd, buffer, length, position, retryCallback);
-
-  await vi.waitFor(() => {
-    expect(retryCallback).toHaveBeenCalledWith(length);
-  });
-
-  const offset = position - chunkAlignedStart;
-
-  expect(buffer.equals(streamData.subarray(offset, offset + length))).toBe(
-    true,
-  );
-  expect(requestedRanges).toHaveLength(1);
-});
-
 it("continues on a new stream when the current one ends partway through a chunk", async ({
   mockAgent,
 }) => {
@@ -647,14 +570,6 @@ it("continues on a new stream when the current one ends partway through a chunk"
         return { statusCode: 206, data };
       });
   }
-
-  // Playback is under way, so both reads wait on the same stream
-  const response = await request(`http://example.com/files/${fileName}`, {
-    headers: { range: `bytes=${chunkAlignedStart.toString()}-` },
-  });
-
-  fdToResponsePromiseMap.set(fd, Promise.resolve(response));
-  fdToCurrentStreamPositionMap.set(fd, chunkAlignedStart);
 
   const reads = [position, position - length].map((readPosition) => {
     const buffer = Buffer.alloc(length);
@@ -693,7 +608,7 @@ it("does not serve or cache an incomplete chunk when the new stream is cut short
     .get("http://example.com")
     .intercept({ path: `/files/${fileName}` })
     .reply(206, randomBytes(521_907))
-    .times(2);
+    .persist();
 
   const callback = vi.fn<Parameters<typeof readSync>[5]>();
 
@@ -721,7 +636,7 @@ it("fails instead of serving an error page as the file's contents", async ({
 
   pool
     .intercept({ path: `/files/${fileName}` })
-    .reply(403, Buffer.alloc(config.chunkSize, "expired"));
+    .reply(500, Buffer.alloc(config.chunkSize, "unavailable"));
   pool.intercept({ path: `/files/${fileName}` }).reply(206, streamData);
 
   const callback = vi.fn<Parameters<typeof readSync>[5]>();
@@ -777,7 +692,7 @@ it("keeps chunks in file order when a later one was already cached", async ({
   fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
   chunkCache.set(
     createChunkCacheKey(
-      fileName,
+      mediaEntryId,
       nextChunkStart,
       nextChunkStart + config.chunkSize - 1,
     ),
@@ -824,7 +739,7 @@ it("does not open a new stream for a file that was closed while reading", async 
     .reply(() => {
       requests += 1;
 
-      fdToFileHandleMeta.delete(fd);
+      fdToFileStreamMap.get(fd)?.close();
 
       return { statusCode: 206, data: randomBytes(521_907) };
     })
@@ -835,121 +750,8 @@ it("does not open a new stream for a file that was closed while reading", async 
   readSync(fileName, fd, Buffer.alloc(length), length, 104_988_672, callback);
 
   await vi.waitFor(() => {
-    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+    expect(callback).toHaveBeenCalledWith(0);
   });
 
   expect(requests).toBe(1);
-});
-
-it("does not mistake one chunk for the next when another file descriptor caches it first", async () => {
-  const { readSync } = await import("./read.ts");
-  const fd = 0;
-  const length = 131_072;
-  const chunkStart = 104_071_168;
-  const nextChunkStart = chunkStart + config.chunkSize;
-  const firstChunk = randomBytes(config.chunkSize);
-  const nextChunkKey = createChunkCacheKey(
-    fileName,
-    nextChunkStart,
-    nextChunkStart + config.chunkSize - 1,
-  );
-  const body = Object.assign(
-    new Readable({
-      read() {
-        /* data is pushed below */
-      },
-    }),
-    { dump: vi.fn<() => Promise<void>>().mockResolvedValue() },
-  );
-
-  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
-  fdToCurrentStreamPositionMap.set(fd, chunkStart);
-  fdToResponsePromiseMap.set(
-    fd,
-    Promise.resolve({ body } as unknown as Undici.Dispatcher.ResponseData),
-  );
-
-  const callback = vi.fn<Parameters<typeof readSync>[5]>();
-
-  // This read needs the end of the first chunk and the start of the next one
-  readSync(
-    fileName,
-    fd,
-    Buffer.alloc(length),
-    length,
-    nextChunkStart - 65_536,
-    callback,
-  );
-
-  await sleep(20);
-
-  chunkCache.set(
-    createChunkCacheKey(fileName, chunkStart, nextChunkStart - 1),
-    firstChunk,
-  );
-
-  await sleep(20);
-
-  // The stream is still at the first chunk
-  body.push(firstChunk);
-
-  await vi.waitFor(() => {
-    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
-  });
-
-  expect(chunkCache.has(nextChunkKey)).toBe(false);
-
-  await vi.waitFor(() => {
-    expect(body.dump).toHaveBeenCalledOnce();
-  });
-});
-
-it("leaves a newer stream open when a read was still waiting for the previous one", async () => {
-  const { readSync } = await import("./read.ts");
-  const fd = 0;
-  const length = 131_072;
-  const chunkStart = 104_071_168;
-  const newPosition = chunkStart + config.chunkSize * 50;
-  const createBody = () => ({
-    dump: vi.fn<() => Promise<void>>().mockResolvedValue(),
-    read: vi.fn<() => null>().mockReturnValue(null),
-  });
-  const previousRequest =
-    Promise.withResolvers<Undici.Dispatcher.ResponseData>();
-  const newBody = createBody();
-  const newRequest = Promise.resolve({
-    body: newBody,
-  } as unknown as Undici.Dispatcher.ResponseData);
-
-  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
-  fdToCurrentStreamPositionMap.set(fd, chunkStart);
-  fdToResponsePromiseMap.set(fd, previousRequest.promise);
-
-  const callback = vi.fn<Parameters<typeof readSync>[5]>();
-
-  readSync(
-    fileName,
-    fd,
-    Buffer.alloc(length),
-    length,
-    chunkStart + config.blockSize * 4,
-    callback,
-  );
-
-  await sleep(20);
-
-  // Another read has moved on to a different part of the file by the time the first request responds
-  fdToCurrentStreamPositionMap.set(fd, newPosition);
-  fdToResponsePromiseMap.set(fd, newRequest);
-  previousRequest.resolve({
-    body: createBody(),
-  } as unknown as Undici.Dispatcher.ResponseData);
-
-  await vi.waitFor(() => {
-    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
-  });
-
-  expect(newBody.dump).not.toHaveBeenCalled();
-  expect(fdToResponsePromiseMap.get(fd)).toBe(newRequest);
-  expect(fdToCurrentStreamPositionMap.get(fd)).toBe(newPosition);
 });

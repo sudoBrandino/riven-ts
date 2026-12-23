@@ -1,46 +1,85 @@
-import Fuse from "@zkochan/fuse-native";
-import assert from "node:assert";
-import { Buffer } from "node:buffer";
-
 import { logger } from "#utilities/logger/logger.ts";
-import { FuseError } from "#vfs/errors/fuse-error.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
-import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
+import { waitInTime } from "#vfs/utilities/read-deadline.ts";
+import { requestRange } from "#vfs/utilities/requests/request-range.ts";
 
 import { createChunkCacheKey } from "./create-chunk-cache-key.ts";
+import { createChunkRangeLabel } from "./create-chunk-range-label.ts";
+import { readStreamChunk } from "./read-stream-chunk.ts";
 
 import type { MediaFileHandleMetadata } from "#vfs/utilities/file-handle-map.ts";
+import type { Buffer } from "node:buffer";
 
-export const fetchDiscreteByteRange = async (
+/**
+ * Requests that are in progress for ranges that will be cached, by cache key.
+ */
+const pendingRanges = new Map<string, Promise<Buffer>>();
+
+async function fetchRange(
   fileHandle: MediaFileHandleMetadata,
   [start, end]: readonly [number, number],
-  shouldCache = true,
+  signal?: AbortSignal,
+) {
+  const controller = new AbortController();
+
+  try {
+    const { body } = await requestRange(
+      fileHandle,
+      [start, end],
+      AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]),
+    );
+
+    // Reads may ask for more than the file has left
+    const size = Math.min(end, fileHandle.fileSize - 1) - start + 1;
+    const rangeLabel = createChunkRangeLabel([start, end]);
+
+    return await readStreamChunk(body, { size, rangeLabel }, signal);
+  } finally {
+    // Closes the connection if there is any data left
+    controller.abort();
+  }
+}
+
+/**
+ * Fetches a byte range without caching it.
+ */
+export const fetchDiscreteByteRange = async (
+  fileHandle: MediaFileHandleMetadata,
+  range: readonly [number, number],
+  signal: AbortSignal,
+) => waitInTime(fetchRange(fileHandle, range, signal), signal);
+
+/**
+ * Fetches a byte range and adds it to the chunk cache.
+ *
+ * Reads that need the same range at the same time share a single request, which carries on if one of them times out.
+ */
+export const fetchCachedByteRange = async (
+  fileHandle: MediaFileHandleMetadata,
+  range: readonly [number, number],
+  signal: AbortSignal,
 ) => {
-  const response = await createStreamRequest(fileHandle.url, [start, end]);
-  const data = await response.body.arrayBuffer();
-  const buffer = Buffer.from(data);
+  const [start, end] = range;
+  const cacheKey = createChunkCacheKey(fileHandle.mediaEntryId, start, end);
+  let pendingRange = pendingRanges.get(cacheKey);
 
-  // Reads may ask for more than the file has left
-  const expectedBytes = Math.min(end, fileHandle.fileSize - 1) - start + 1;
+  if (!pendingRange) {
+    pendingRange = fetchRange(fileHandle, range)
+      .then((buffer) => {
+        logger.silly(
+          `Caching discrete byte range ${start.toString()}-${end.toString()} (${buffer.byteLength.toString()} bytes) for file ${fileHandle.filePath}`,
+        );
 
-  assert.ok(
-    buffer.byteLength >= expectedBytes,
-    new FuseError(
-      Fuse.EIO,
-      `Received ${buffer.byteLength.toString()} of ${expectedBytes.toString()} bytes for range ${start.toString()}-${end.toString()}`,
-    ),
-  );
+        chunkCache.set(cacheKey, buffer);
 
-  if (shouldCache) {
-    logger.silly(
-      `Caching discrete byte range ${start.toString()}-${end.toString()} (${buffer.byteLength.toString()} bytes) for file ${fileHandle.filePath}`,
-    );
+        return buffer;
+      })
+      .finally(() => {
+        pendingRanges.delete(cacheKey);
+      });
 
-    chunkCache.set(
-      createChunkCacheKey(fileHandle.mediaEntryId, start, end),
-      buffer,
-    );
+    pendingRanges.set(cacheKey, pendingRange);
   }
 
-  return buffer;
+  return waitInTime(pendingRange, signal);
 };

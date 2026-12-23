@@ -40,9 +40,41 @@ export const config = {
   connectTimeoutSeconds: 10,
 
   /**
-   * Timeout for waiting for a chunk to become available.
+   * Deadline for serving a single read.
+   *
+   * This must be shorter than the FUSE deadline (15 seconds by default). Once that has passed, the memory
+   * of the read's buffer belongs to someone else, so writing to it could corrupt another read.
    */
-  chunkTimeoutSeconds: 10,
+  readTimeoutSeconds: 13,
+
+  /**
+   * How long a stream may go without sending any data before it is replaced by a new one.
+   */
+  stallTimeoutSeconds: 5,
+
+  /**
+   * How long the streaming service may take to start responding.
+   *
+   * This can outlast a single read, as later reads keep waiting on the same request.
+   */
+  responseTimeoutSeconds: 30,
+
+  /**
+   * How long to wait after requesting a new stream link before requesting another one for the same file.
+   */
+  streamLinkRetrySeconds: 10,
+
+  /**
+   * How often a stream may be replaced whilst reading a single chunk.
+   */
+  maxStreamReplacements: 2,
+
+  /**
+   * How far ahead of the stream a read may be before the stream is moved, rather than read up to that point.
+   *
+   * Reads of the same file are made in parallel, so they don't arrive in order.
+   */
+  maxSkippedBytes: 4_194_304, // 4 MB
 
   /**
    * How long opening a file may wait for a stream link to be generated and health checked.

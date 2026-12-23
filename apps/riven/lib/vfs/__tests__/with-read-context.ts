@@ -1,15 +1,11 @@
 import { Buffer } from "node:buffer";
 
-import { fdToCurrentStreamPositionMap } from "#vfs/utilities/file-handle-map.ts";
 import { withVfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
 
 import type { FileHandleMetadata } from "#vfs/utilities/file-handle-map.ts";
-import type { Dispatcher } from "undici";
 
 interface ReadContextOptions {
   fd?: number;
-  responsePromise?: Promise<Dispatcher.ResponseData>;
-  seekController?: AbortController;
   fileHandleMetadata?: FileHandleMetadata;
 }
 
@@ -20,14 +16,12 @@ export const withReadContext = async <T>(
   callback: () => Promise<T> | T,
   {
     fd = 1,
-    responsePromise,
-    seekController = new AbortController(),
     fileHandleMetadata = {
       type: "media",
       fileSize: 1024,
       filePath: "/movies/movie.mkv",
       fileBaseName: "movie.mkv",
-      mediaEntryId: "movie.mkv",
+      mediaEntryId: "3f0f5a0e-6a0f-4c1b-9d5e-0d6f3c1d2a4b",
       url: "http://example.com/movie.mkv",
     },
   }: ReadContextOptions = {},
@@ -43,11 +37,7 @@ export const withReadContext = async <T>(
       context: {
         fileHandleMetadata,
         previousReadPosition: undefined,
-        get currentStreamPosition() {
-          return fdToCurrentStreamPositionMap.get(fd);
-        },
-        responsePromise,
-        seekController,
+        signal: new AbortController().signal,
       },
     },
     async () => callback(),

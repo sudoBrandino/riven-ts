@@ -36,6 +36,29 @@ it("includes the footer chunk when a body read spans into the footer", () => {
   expect(size).toBe(200);
 });
 
+it("does not add a chunk past the footer's start when a body read spans into the footer", () => {
+  // The next chunk would start 40 KB into the footer, which a single read can reach
+  const footerStart = config.headerSize + 98 * config.chunkSize - 40_960;
+  const footerSize = 2_097_152;
+
+  mediaEntryIdToFileChunkCalculationsMap.set(
+    fileName,
+    calculateFileChunks(fileName, footerStart + footerSize),
+  );
+
+  const { chunks } = calculateChunkRange({
+    chunkSize: config.chunkSize,
+    fileSize: footerStart + footerSize,
+    fileName,
+    requestRange: [footerStart - 60_000, footerStart - 60_000 + 131_071],
+  });
+
+  expect(chunks.map(({ range }) => range)).toStrictEqual([
+    [config.headerSize + 97 * config.chunkSize, footerStart - 1],
+    [footerStart, footerStart + footerSize - 1],
+  ]);
+});
+
 it.for([
   {
     label: "starting at the end of the file",
