@@ -24,7 +24,8 @@ async function requestRange(url: string, range: string) {
   });
 
   if (response.statusCode !== 206) {
-    await response.body.dump();
+    // Error pages can be slow to arrive, so don't hold up the read for them
+    void response.body.dump();
 
     throw new FuseError(
       Fuse.EIO,
