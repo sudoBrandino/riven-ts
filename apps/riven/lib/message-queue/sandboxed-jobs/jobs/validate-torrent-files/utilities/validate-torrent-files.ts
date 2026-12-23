@@ -452,6 +452,28 @@ function getShowId(item: ShowLikeValidateTorrentFilesItem) {
 }
 
 /**
+ * Gets every episode of a show, or null if they cannot be read, so that the files are matched by their number.
+ */
+async function getShowEpisodes(id: string) {
+  try {
+    const { data } = await client.query({
+      query: GET_VALIDATE_TORRENT_FILES_SHOW_EPISODES_QUERY,
+      variables: { id },
+      // The client lives as long as its worker thread, and titles can change in the meantime
+      fetchPolicy: "network-only",
+    });
+
+    return data?.mediaItemById ?? null;
+  } catch (error) {
+    logger.warn(
+      `Unable to get the episode titles of show ${id}; matching its files by number: ${String(error)}`,
+    );
+
+    return null;
+  }
+}
+
+/**
  * Finds the files whose title belongs to another episode than their number.
  *
  * @returns The episode of each of those files, by the season and episode number in the file name, or null if no file
@@ -470,11 +492,7 @@ async function getTitledEpisodes(
     return null;
   }
 
-  const { data } = await client.query({
-    query: GET_VALIDATE_TORRENT_FILES_SHOW_EPISODES_QUERY,
-    variables: { id: getShowId(item) },
-  });
-  const show = data?.mediaItemById;
+  const show = await getShowEpisodes(getShowId(item));
 
   if (show?.__typename !== "Show") {
     return null;

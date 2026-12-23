@@ -270,6 +270,39 @@ it("rejects all deduplicated requests when the shared request fails, then allows
   expect(retry.parsedBody).toStrictEqual({ success: true });
 });
 
+it("sends a request through the queue when it skips the cache", async ({
+  server,
+  dataSourceConfig,
+}) => {
+  const answers = ["first", "second"];
+
+  server.use(
+    http.get("**/endpoint", () =>
+      HttpResponse.json(
+        { value: answers.shift() },
+        { headers: { "Cache-Control": "max-age=60" } },
+      ),
+    ),
+  );
+
+  const dataSource = new TestDataSource(dataSourceConfig);
+  const addJobSpy = vi.spyOn(dataSource.queue, "add");
+
+  await dataSource.fetch("endpoint");
+
+  const { parsedBody } = await dataSource.fetch("endpoint", {
+    skipCache: true,
+  });
+
+  expect(parsedBody).toStrictEqual({ value: "second" });
+  expect(addJobSpy).toHaveBeenCalledTimes(2);
+
+  // The new response replaces the one in the cache
+  const cached = await dataSource.fetch("endpoint");
+
+  expect(cached.parsedBody).toStrictEqual({ value: "second" });
+});
+
 it("performs a single cache lookup for concurrent GET requests to a cached URL", async ({
   server,
   dataSourceConfig,

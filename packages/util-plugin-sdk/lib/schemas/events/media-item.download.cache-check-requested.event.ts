@@ -13,6 +13,10 @@ export const MediaItemDownloadCacheCheckRequestedEvent =
     z.object({
       infoHashes: z.array(z.hash("sha1")).min(1),
       provider: z.string().nullable(),
+      /**
+       * Whether to ask the provider itself, instead of using an earlier answer that is still in the HTTP cache.
+       */
+      skipCache: z.boolean().optional(),
     }),
   );
 

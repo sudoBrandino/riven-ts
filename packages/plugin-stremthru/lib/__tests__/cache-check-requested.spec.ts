@@ -186,6 +186,46 @@ it("keeps the cache status of each store separate", async ({
   await expect(checkStore("premiumize")).resolves.toStrictEqual({});
 });
 
+it("asks the store again when the earlier answer may not be used", async ({
+  cacheCheckHandler,
+  file,
+  server,
+  plugin,
+  settings,
+  logger,
+  dataSourceMap,
+}) => {
+  const cacheCheckRequestedHook =
+    plugin.hooks["riven.media-item.download.cache-check-requested"];
+
+  expect.assert(cacheCheckRequestedHook);
+
+  const check = async (skipCache?: boolean) =>
+    cacheCheckRequestedHook({
+      dataSources: dataSourceMap,
+      event: {
+        infoHashes: [hash(1)],
+        provider: "realdebrid",
+        ...(skipCache && { skipCache }),
+      },
+      logger,
+      settings,
+    });
+  const ready = { [hash(1)]: [file(`${hash(1)}.mkv`)] };
+
+  server.use(cacheCheckHandler({ [hash(1)]: "cached" }));
+
+  await expect(check()).resolves.toStrictEqual(ready);
+
+  server.use(cacheCheckHandler({ [hash(1)]: "failed" }));
+
+  await expect(check()).resolves.toStrictEqual(ready);
+  await expect(check(true)).resolves.toStrictEqual({});
+
+  // The new answer replaces the earlier one
+  await expect(check()).resolves.toStrictEqual({});
+});
+
 it("rejects with the reason the cache check failed", async ({
   server,
   plugin,

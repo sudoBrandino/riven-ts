@@ -552,9 +552,9 @@ export abstract class BaseDataSource<
     url: URL,
     cacheKey: string,
   ): Promise<DataSourceFetchResult<T>> {
-    const isCached = Boolean(
-      await this.#keyv.get(`${this.#keyvPrefix}${cacheKey}`),
-    );
+    const isCached =
+      augmentedRequest.skipCache !== true &&
+      Boolean(await this.#keyv.get(`${this.#keyvPrefix}${cacheKey}`));
 
     if (isCached) {
       // If we have a cached response, bypass the message queue and fetch directly

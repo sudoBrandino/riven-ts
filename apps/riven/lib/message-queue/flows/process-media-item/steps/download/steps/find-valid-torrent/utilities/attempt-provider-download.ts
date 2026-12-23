@@ -69,7 +69,7 @@ export async function attemptProviderDownload(
       return null;
     }
 
-    const pluginDownloadResult = await getPluginDownloadResult(
+    const { job: downloadJob, result } = await getPluginDownloadResult(
       infoHash,
       pluginName,
       provider,
@@ -77,23 +77,24 @@ export async function attemptProviderDownload(
       rivenContext,
     );
 
-    if (!pluginDownloadResult.success) {
-      const isDeadTorrent = streamService.isFatalStatusCode(
-        pluginDownloadResult.statusCode,
-      );
+    if (!result.success) {
+      const isDeadTorrent = streamService.isFatalStatusCode(result.statusCode);
 
       if (
         isDeadTorrent &&
         hasCacheCheckHook &&
         (await isStillCached(infoHash, pluginName, provider, rivenContext))
       ) {
-        // The provider contradicts itself, so the torrent is worth another attempt later.
+        // The provider contradicts itself, so the torrent is worth another attempt later. That attempt must reach the
+        // provider, instead of reusing this result for as long as the queue keeps it.
+        await downloadJob.remove();
+
         logger.info(
-          `${pluginName} could not find ${infoHash}${describeProvider("via", provider)} for ${mediaItem.fullTitle}, but still lists it as ready; not blacklisting it`,
+          `${pluginName} could not find ${infoHash}${describeProvider("via", provider)} for ${mediaItem.fullTitle}, but may still have it ready; not blacklisting it`,
         );
 
         await job.log(
-          `${infoHash}:${pluginName}${describeProvider("via", provider)} Download attempt failed, but the torrent is still listed as ready`,
+          `${infoHash}:${pluginName}${describeProvider("via", provider)} Download attempt failed, but the torrent may still be ready`,
         );
 
         return null;
@@ -127,7 +128,7 @@ export async function attemptProviderDownload(
     const validatedFiles = await getValidTorrentFiles(
       mediaItem,
       infoHash,
-      pluginDownloadResult.data.files,
+      result.data.files,
       false,
       parent,
     );
@@ -135,7 +136,7 @@ export async function attemptProviderDownload(
     await job.log(`${infoHash}: Downloaded files are valid`);
 
     return {
-      torrentId: pluginDownloadResult.data.torrentId,
+      torrentId: result.data.torrentId,
       infoHash,
       files: validatedFiles,
       provider,

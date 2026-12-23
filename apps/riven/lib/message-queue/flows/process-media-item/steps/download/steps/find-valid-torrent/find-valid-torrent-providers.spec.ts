@@ -391,6 +391,9 @@ it.for([
 
     // The provider is asked again instead of reusing the first answer
     expect(cacheCheck).toHaveBeenCalledTimes(2);
+    expect(cacheCheck.mock.lastCall?.[0].data).toMatchObject({
+      skipCache: true,
+    });
     expect(job.data.failedInfoHashes).toStrictEqual([infoHash]);
 
     await expect(
@@ -403,6 +406,34 @@ it.for([
     ).resolves.toBe(false);
   },
 );
+
+it("asks the provider for the torrent again on the next attempt after it contradicted itself", async ({
+  torrentFile,
+  mockFlowProcessorContext,
+  mockSentryScope,
+  setup: { cacheCheck, download, infoHash, job, mockProviderList },
+}) => {
+  cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
+  download.mockResolvedValueOnce({ success: false, statusCode: 404 });
+
+  mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
+
+  const attempt = async () => {
+    job.data.failedInfoHashes = [];
+
+    return findValidTorrentProcessor(
+      { job, scope: mockSentryScope, token: "test-token" },
+      mockFlowProcessorContext,
+    );
+  };
+
+  await expect(attempt()).resolves.toBeNull();
+  await expect(attempt()).resolves.toMatchObject({
+    result: { infoHash },
+  });
+
+  expect(download).toHaveBeenCalledTimes(2);
+});
 
 it("does not blacklist the stream when the download fails temporarily", async ({
   torrentFile,

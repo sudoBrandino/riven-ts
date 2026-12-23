@@ -342,7 +342,11 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
     return DeleteTorrentResponse.parse(response).data;
   }
 
-  async #processCacheCheckChunk(chunk: string[], store: Store) {
+  async #processCacheCheckChunk(
+    chunk: string[],
+    store: Store,
+    skipCache: boolean,
+  ) {
     const response = await this.get<unknown>("v0/store/torz/check", {
       headers: this.#buildCommonHeaders(store),
       params: {
@@ -351,6 +355,7 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
       cacheOptions: {
         ttl: 60 * 60 * 24,
       },
+      skipCache,
     });
 
     const {
@@ -376,7 +381,14 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
     return result;
   }
 
-  public async getCachedTorrents(infoHashes: string[], store: Store) {
+  /**
+   * @param skipCache Whether to ask the store itself, instead of using an answer from the last 24 hours
+   */
+  public async getCachedTorrents(
+    infoHashes: string[],
+    store: Store,
+    skipCache = false,
+  ) {
     const chunkSize = 500;
     const infoHashSet = new Set(infoHashes);
     const requests: Promise<Record<string, DebridFile[]>>[] = [];
@@ -384,7 +396,7 @@ export class StremThruTorzAPI extends BaseDataSource<StremThruSettings> {
     for (let i = 0; i < infoHashSet.size; i += chunkSize) {
       const chunk = infoHashSet.values().drop(i).take(chunkSize).toArray();
 
-      requests.push(this.#processCacheCheckChunk(chunk, store));
+      requests.push(this.#processCacheCheckChunk(chunk, store, skipCache));
     }
 
     const results = await Promise.all(requests);

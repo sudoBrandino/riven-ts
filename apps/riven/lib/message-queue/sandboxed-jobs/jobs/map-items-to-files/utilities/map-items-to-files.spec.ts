@@ -192,6 +192,7 @@ it.for([
   ["Good Eats S02E04-5.1 audio.mkv", ["2:4"]],
   ["Show S01E05 - 06 Feet Under.mkv", ["1:5"]],
   ["Show.S01E01-E10.mkv", ["1:1"]],
+  ["Show.S01E01-02-03.mkv", ["1:1"]],
   ["tvr-at-amfuj-s06e02-1080p.mkv", ["6:2"]],
 ] as const)("maps %s to its episodes", ([name, keys]) => {
   const { episodes } = mapItemsToFiles([{ name, path: `/${name}`, size: 1 }]);

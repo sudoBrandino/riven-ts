@@ -74,13 +74,13 @@ export const plugin: RivenPlugin = {
     },
     "riven.media-item.download.cache-check-requested": async ({
       dataSources,
-      event: { infoHashes, provider: rawStore },
+      event: { infoHashes, provider: rawStore, skipCache },
     }) => {
       const api = dataSources.get(StremThruTorzAPI);
       const store = Store.parse(rawStore);
 
       try {
-        return await api.getCachedTorrents(infoHashes, store);
+        return await api.getCachedTorrents(infoHashes, store, skipCache);
       } catch (error) {
         throw new Error(
           `Failed to get cache torrent status: ${

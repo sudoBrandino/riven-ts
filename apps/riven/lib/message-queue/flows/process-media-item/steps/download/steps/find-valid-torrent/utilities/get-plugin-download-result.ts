@@ -9,6 +9,11 @@ import { runSingleJob } from "#message-queue/utilities/run-single-job.ts";
 import type { JobContext } from "#message-queue/utilities/job-context.ts";
 import type { ParentOptions } from "bullmq";
 
+/**
+ * Requests a download from a plugin, or reuses the result of an earlier request for the same torrent.
+ *
+ * @returns The result, and the job that holds it for later requests
+ */
 export async function getPluginDownloadResult(
   infoHash: string,
   pluginName: string,
@@ -33,5 +38,7 @@ export async function getPluginDownloadResult(
     context,
   );
 
-  return runSingleJob(pluginDownloadNode.job);
+  const { job } = pluginDownloadNode;
+
+  return { job, result: await runSingleJob(job) };
 }
