@@ -1,4 +1,5 @@
 import chalk from "chalk";
+import { DateTime } from "luxon";
 import { z, ZodError } from "zod";
 
 import { InvalidTorrentError } from "#message-queue/sandboxed-jobs/jobs/validate-torrent-files/utilities/validate-torrent-files.ts";
@@ -8,10 +9,16 @@ import { checkCachedFiles } from "./check-cached-files.ts";
 import { describeProvider } from "./describe-provider.ts";
 import { getPluginDownloadResult } from "./get-plugin-download-result.ts";
 import { getValidTorrentFiles } from "./get-valid-torrent-files.ts";
+import { isStillCached } from "./is-still-cached.ts";
 
 import type { FindValidTorrentContext } from "#message-queue/flows/process-media-item/steps/download/steps/find-valid-torrent/find-valid-torrent.processor.ts";
 import type { ValidTorrent } from "#message-queue/flows/process-media-item/steps/download/steps/find-valid-torrent/find-valid-torrent.schema.ts";
 import type { RivenPlugin } from "@repo/util-plugin-sdk";
+
+/**
+ * How long to leave a torrent alone after a provider could not find it.
+ */
+const FAILED_DOWNLOAD_BLACKLIST_HOURS = 24;
 
 /**
  * Attempts to download and validate a torrent from a single plugin provider.
@@ -75,12 +82,32 @@ export async function attemptProviderDownload(
         pluginDownloadResult.statusCode,
       );
 
+      if (
+        isDeadTorrent &&
+        hasCacheCheckHook &&
+        (await isStillCached(infoHash, pluginName, provider, rivenContext))
+      ) {
+        // The provider contradicts itself, so the torrent is worth another attempt later.
+        logger.info(
+          `${pluginName} could not find ${infoHash}${describeProvider("via", provider)} for ${mediaItem.fullTitle}, but still lists it as ready; not blacklisting it`,
+        );
+
+        await job.log(
+          `${infoHash}:${pluginName}${describeProvider("via", provider)} Download attempt failed, but the torrent is still listed as ready`,
+        );
+
+        return null;
+      }
+
       if (isDeadTorrent) {
         await streamService.blacklistStreamByInfoHash(
           mediaItem.id,
           infoHash,
           pluginName,
           provider,
+          DateTime.utc()
+            .plus({ hours: FAILED_DOWNLOAD_BLACKLIST_HOURS })
+            .toJSDate(),
         );
 
         logger.info(

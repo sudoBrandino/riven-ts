@@ -8,6 +8,7 @@ import {
 import { MediaItemState } from "@repo/util-plugin-sdk/dto/enums/media-item-state.enum";
 
 import { wrap } from "@mikro-orm/core";
+import { DateTime } from "luxon";
 
 import type {
   ChangeSet,
@@ -405,8 +406,11 @@ export class MediaItemStateSubscriber implements EventSubscriber<MediaItem> {
       populate: ["stream.infoHash"],
     });
 
+    const now = DateTime.utc().toMillis();
     const blacklistedInfoHashes = new Set(
-      blacklistedStreams.map((entry) => entry.stream.infoHash),
+      blacklistedStreams
+        .filter(({ expiresAt }) => !expiresAt || expiresAt.getTime() > now)
+        .map((entry) => entry.stream.infoHash),
     );
 
     const streams = await item.streams.loadItems();

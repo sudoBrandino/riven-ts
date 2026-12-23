@@ -25,4 +25,13 @@ export class BlacklistedStream {
   @Field(() => String)
   @Property({ primary: true })
   public plugin!: string;
+
+  /**
+   * When the stream can be tried again, or null if it stays blacklisted.
+   *
+   * Only a failed download expires, because a service can lose a torrent for a short time.
+   */
+  @Field(() => Date, { nullable: true })
+  @Property()
+  public expiresAt?: Date | null;
 }

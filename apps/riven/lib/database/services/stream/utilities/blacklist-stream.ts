@@ -9,7 +9,10 @@ import type { UUID } from "node:crypto";
  * Blacklists a stream for a media item and every item that shares it.
  *
  * An item may already have the stream blacklisted while it is still active, e.g. a failed season download
- * blacklists the stream for the episodes that are playing from it. Those records are kept as they are.
+ * blacklists the stream for the episodes that are playing from it. Those records are kept, but a record that expires
+ * takes the new expiry, so a permanent record is never shortened.
+ *
+ * @param expiresAt When the stream can be tried again, or null to blacklist it for good
  */
 export async function blacklistStream(
   em: EntityManager,
@@ -17,6 +20,7 @@ export async function blacklistStream(
   infoHash: string,
   plugin: string,
   provider: string | null,
+  expiresAt: Date | null = null,
 ) {
   const itemsToBlacklist = await findCommonBlacklistItems(
     em,
@@ -42,6 +46,20 @@ export async function blacklistStream(
     existingRecords.map((record) => record.mediaItem.id),
   );
 
+  if (alreadyBlacklistedIds.size > 0) {
+    await em.nativeUpdate(
+      BlacklistedStream,
+      {
+        mediaItem: { $in: [...alreadyBlacklistedIds] },
+        stream: infoHash,
+        plugin,
+        provider,
+        expiresAt: { $ne: null },
+      },
+      { expiresAt },
+    );
+  }
+
   for (const item of itemsToBlacklist) {
     if (alreadyBlacklistedIds.has(item.id)) {
       continue;
@@ -52,6 +70,7 @@ export async function blacklistStream(
       stream: infoHash,
       plugin,
       provider,
+      expiresAt,
     });
   }
 

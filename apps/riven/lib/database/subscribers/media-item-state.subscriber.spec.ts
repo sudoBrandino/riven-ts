@@ -222,6 +222,31 @@ describe("onFlush", () => {
 
       expect(movie.state).toBe("indexed");
     });
+
+    it("treats a stream as available again once its blacklisting has expired", async ({
+      em,
+      factories: { movieFactory, streamFactory },
+    }) => {
+      const movie = await movieFactory.createOne({
+        releaseDate: pastReleaseDate.toJSDate(),
+        indexedAt: indexedAt.toJSDate(),
+      });
+      const stream = await streamFactory.createOne();
+
+      em.create(BlacklistedStream, {
+        stream,
+        mediaItem: movie,
+        plugin: "test-plugin",
+        provider: "test-provider",
+        expiresAt: DateTime.utc().minus({ hours: 1 }).toJSDate(),
+      });
+
+      movie.streams.add(stream);
+
+      await em.flush();
+
+      expect(movie.state).toBe("scraped");
+    });
   });
 
   describe("season and show aggregation from children", () => {

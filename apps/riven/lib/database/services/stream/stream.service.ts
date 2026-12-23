@@ -9,6 +9,7 @@ import {
   EnsureRequestContext,
   Transactional,
 } from "@mikro-orm/decorators/legacy";
+import { DateTime } from "luxon";
 import assert from "node:assert";
 
 import { BaseService } from "#database/services/core/base-service.ts";
@@ -57,8 +58,16 @@ export class StreamService extends BaseService {
     infoHash: string,
     plugin: string,
     provider: string | null,
+    expiresAt: Date | null = null,
   ) {
-    return blacklistStream(this.em, mediaItemId, infoHash, plugin, provider);
+    return blacklistStream(
+      this.em,
+      mediaItemId,
+      infoHash,
+      plugin,
+      provider,
+      expiresAt,
+    );
   }
 
   @EnsureRequestContext()
@@ -111,7 +120,17 @@ export class StreamService extends BaseService {
 
   @CreateRequestContext()
   public async isStreamBlacklisted(query: FilterObject<BlacklistedStream>) {
-    const count = await this.em.count(BlacklistedStream, query);
+    const count = await this.em.count(BlacklistedStream, {
+      $and: [
+        query,
+        {
+          $or: [
+            { expiresAt: null },
+            { expiresAt: { $gt: DateTime.utc().toJSDate() } },
+          ],
+        },
+      ],
+    });
 
     return count > 0;
   }

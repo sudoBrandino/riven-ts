@@ -1,4 +1,5 @@
 import { DataSourceMap } from "@repo/util-plugin-sdk";
+import { BlacklistedStream } from "@repo/util-plugin-sdk/dto/entities";
 import {
   createRankingModel,
   createSettings,
@@ -307,7 +308,8 @@ it("retries the info hash after the rate limit lifts when the remaining provider
   expect(job.data.failedInfoHashes).toStrictEqual([]);
 });
 
-it("blacklists the stream when the provider reports the torrent as dead", async ({
+it("blacklists the stream for a day when the provider no longer lists the torrent", async ({
+  em,
   torrentFile,
   mockFlowProcessorContext,
   mockSentryScope,
@@ -315,7 +317,9 @@ it("blacklists the stream when the provider reports the torrent as dead", async 
   services: { streamService },
   setup: { cacheCheck, download, infoHash, job, mockProviderList },
 }) => {
-  cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
+  cacheCheck
+    .mockResolvedValueOnce({ [infoHash]: [torrentFile] })
+    .mockResolvedValue({});
   download.mockResolvedValue({ success: false, statusCode: 404 });
 
   mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
@@ -337,7 +341,68 @@ it("blacklists the stream when the provider reports the torrent as dead", async 
       provider: "alpha",
     }),
   ).resolves.toBe(true);
+
+  const { expiresAt } = await em
+    .fork()
+    .findOneOrFail(BlacklistedStream, { mediaItem: scrapedMovie.id });
+
+  expect.assert(expiresAt);
+
+  expect(DateTime.fromJSDate(expiresAt).diffNow("hours").hours).toBeCloseTo(
+    24,
+    0,
+  );
 });
+
+it.for([
+  { answer: "still lists the torrent as ready", fails: false },
+  { answer: "cannot be asked again", fails: true },
+])(
+  "does not blacklist a torrent that was not found when the provider $answer",
+  async (
+    { fails },
+    {
+      torrentFile,
+      mockFlowProcessorContext,
+      mockSentryScope,
+      scrapedMovieContext: { scrapedMovie },
+      services: { streamService },
+      setup: { cacheCheck, download, infoHash, job, mockProviderList },
+    },
+  ) => {
+    cacheCheck.mockResolvedValueOnce({ [infoHash]: [torrentFile] });
+
+    if (fails) {
+      cacheCheck.mockRejectedValue(new Error("Service unavailable"));
+    } else {
+      cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
+    }
+
+    download.mockResolvedValue({ success: false, statusCode: 404 });
+
+    mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
+
+    await expect(
+      findValidTorrentProcessor(
+        { job, scope: mockSentryScope, token: "test-token" },
+        mockFlowProcessorContext,
+      ),
+    ).resolves.toBeNull();
+
+    // The provider is asked again instead of reusing the first answer
+    expect(cacheCheck).toHaveBeenCalledTimes(2);
+    expect(job.data.failedInfoHashes).toStrictEqual([infoHash]);
+
+    await expect(
+      streamService.isStreamBlacklisted({
+        mediaItem: scrapedMovie.id,
+        stream: infoHash,
+        plugin: "@repo/plugin-test",
+        provider: "alpha",
+      }),
+    ).resolves.toBe(false);
+  },
+);
 
 it("does not blacklist the stream when the download fails temporarily", async ({
   torrentFile,
