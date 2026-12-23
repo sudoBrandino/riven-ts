@@ -6,10 +6,14 @@ import { Buffer } from "node:buffer";
 
 import { logger } from "#utilities/logger/logger.ts";
 import { FuseError } from "#vfs/errors/fuse-error.ts";
+import { SeekDetectedError } from "#vfs/errors/seek-detected.ts";
 import { StreamLostError } from "#vfs/errors/stream-lost.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { waitForChunk } from "#vfs/utilities/chunks/wait-for-chunk.ts";
-import { fdToFileHandleMeta } from "#vfs/utilities/file-handle-map.ts";
+import {
+  fdToFileHandleMeta,
+  fdToResponsePromiseMap,
+} from "#vfs/utilities/file-handle-map.ts";
 import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
 import { replaceLostStream } from "#vfs/utilities/requests/replace-lost-stream.ts";
 import { seek } from "#vfs/utilities/seek.ts";
@@ -29,6 +33,7 @@ async function takeChunk(
   targetChunk: ChunkMetadata,
 ) {
   const {
+    fd,
     context: { currentStreamPosition },
   } = getVfsOperationContext("read");
   const cachedChunk = chunkCache.get(targetChunk.cacheKey);
@@ -40,7 +45,18 @@ async function takeChunk(
   const [start] = targetChunk.range;
 
   if (currentStreamPosition !== undefined && currentStreamPosition !== start) {
-    seek(currentStreamPosition, start);
+    const currentStream = await fdToResponsePromiseMap
+      .get(fd)
+      ?.catch(() => undefined);
+
+    // Leave the stream alone if another read has already opened a new one
+    if (currentStream?.body === body) {
+      seek(currentStreamPosition, start);
+    }
+
+    throw new SeekDetectedError(
+      `Stream is not at chunk ${targetChunk.rangeLabel}`,
+    );
   }
 
   return waitForChunk(body, targetChunk);
