@@ -9,3 +9,9 @@ it("supports SRT subtitle files", () => {
     ),
   ).toBe(true);
 });
+
+it("supports MPEG files", () => {
+  expect(isSupportedExtension("/shows/Test/Season 01/Test - s01e01.mpg")).toBe(
+    true,
+  );
+});
