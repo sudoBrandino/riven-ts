@@ -18,6 +18,9 @@ const isLinkRejected = (statusCode: number) =>
   statusCode < 500 &&
   !unrelatedClientErrors.has(statusCode);
 
+/** Draining an error body may reject if the connection closes or times out. */
+const ignoreError = () => undefined;
+
 /**
  * Requests a byte range of a file, getting a new stream link if the current one has expired.
  *
@@ -53,21 +56,36 @@ export async function requestRange(
     const { url } = fileHandle;
     let response = await sendRequest(url);
 
-    if (isLinkRejected(response.statusCode)) {
+    // At most two retries: a cached link from another open, then a newly requested link
+    for (
+      let attempt = 0;
+      attempt < 2 && isLinkRejected(response.statusCode);
+      attempt += 1
+    ) {
       // Error pages can be slow to arrive, so don't hold up the read for them
-      void response.body.dump();
+      void response.body.dump().catch(ignoreError);
+
+      const rejectedUrl = fileHandle.url;
 
       // Another read of this file may have replaced the link already
-      if (fileHandle.url === url) {
-        fileHandle.url = await refreshStreamLink(fileHandle, url);
+      if (attempt === 0 && rejectedUrl !== url) {
+        response = await sendRequest(rejectedUrl);
+        continue;
       }
 
+      const nextUrl = await refreshStreamLink(fileHandle, rejectedUrl);
+
+      if (nextUrl === rejectedUrl) {
+        break;
+      }
+
+      fileHandle.url = nextUrl;
       response = await sendRequest(fileHandle.url);
     }
 
     // Anything else holds something other than the file, e.g. an error page
     if (response.statusCode !== 206) {
-      void response.body.dump();
+      void response.body.dump().catch(ignoreError);
 
       throw new FuseError(
         Fuse.EIO,

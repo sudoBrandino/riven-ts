@@ -1,4 +1,6 @@
 import { logger } from "#utilities/logger/logger.ts";
+import { config } from "#vfs/config.ts";
+import { StreamLostError } from "#vfs/errors/stream-lost.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { waitInTime } from "#vfs/utilities/read-deadline.ts";
 import { requestRange } from "#vfs/utilities/requests/request-range.ts";
@@ -20,23 +22,37 @@ async function fetchRange(
   [start, end]: readonly [number, number],
   signal?: AbortSignal,
 ) {
-  const controller = new AbortController();
+  // Reads may ask for more than the file has left
+  const size = Math.min(end, fileHandle.fileSize - 1) - start + 1;
+  const rangeLabel = createChunkRangeLabel([start, end]);
 
-  try {
-    const { body } = await requestRange(
-      fileHandle,
-      [start, end],
-      AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]),
-    );
+  for (let replacements = 0; ; replacements += 1) {
+    const controller = new AbortController();
 
-    // Reads may ask for more than the file has left
-    const size = Math.min(end, fileHandle.fileSize - 1) - start + 1;
-    const rangeLabel = createChunkRangeLabel([start, end]);
+    try {
+      const { body } = await requestRange(
+        fileHandle,
+        [start, end],
+        AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]),
+      );
 
-    return await readStreamChunk(body, { size, rangeLabel }, signal);
-  } finally {
-    // Closes the connection if there is any data left
-    controller.abort();
+      return await readStreamChunk(body, { size, rangeLabel }, signal);
+    } catch (error) {
+      if (
+        !(error instanceof StreamLostError) ||
+        signal?.aborted ||
+        replacements >= config.maxStreamReplacements
+      ) {
+        throw error;
+      }
+
+      logger.warn(
+        `Range ${rangeLabel} for ${fileHandle.filePath} was lost; retrying`,
+      );
+    } finally {
+      // Closes the connection if there is any data left
+      controller.abort();
+    }
   }
 }
 
