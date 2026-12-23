@@ -6,6 +6,8 @@ import z from "zod";
 
 import { logger } from "#utilities/logger/logger.ts";
 
+import { getSecondEpisodeNumber } from "./get-second-episode-number.ts";
+
 import type { MapItemsToFilesSandboxedJob } from "#message-queue/sandboxed-jobs/jobs/map-items-to-files/map-items-to-files.schema.ts";
 import type { DebridFile } from "@repo/util-plugin-sdk/schemas/torrents/debrid-file";
 
@@ -17,6 +19,7 @@ const VALID_FILE_EXTENSIONS = z.enum([
   ".wmv",
   ".flv",
   ".webm",
+  ".mpg",
 ]);
 
 export function mapItemsToFiles(items: DebridFile[]) {
@@ -24,6 +27,7 @@ export function mapItemsToFiles(items: DebridFile[]) {
     episodes: {},
     movies: {},
   };
+  const secondEpisodes: MapItemsToFilesSandboxedJob["output"]["episodes"] = {};
 
   for (const file of items) {
     try {
@@ -50,10 +54,21 @@ export function mapItemsToFiles(items: DebridFile[]) {
       const key = `${seasonNumber.toString()}:${episodeNumber.toString()}`;
 
       acc.episodes[key] = file;
+
+      const secondEpisodeNumber = getSecondEpisodeNumber(file.path);
+
+      if (secondEpisodeNumber === episodeNumber + 1) {
+        secondEpisodes[
+          `${seasonNumber.toString()}:${secondEpisodeNumber.toString()}`
+        ] = file;
+      }
     } catch (error) {
       logger.silly(`Error mapping file ${file.name}: ${String(error)}`);
     }
   }
+
+  // An episode's own file comes before one that it shares
+  acc.episodes = { ...secondEpisodes, ...acc.episodes };
 
   return acc;
 }

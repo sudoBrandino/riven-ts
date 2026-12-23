@@ -6,8 +6,11 @@ import assert, { AssertionError } from "node:assert";
 
 import { client } from "#graphql/apollo-client.ts";
 import { MatchedFile } from "#message-queue/flows/process-media-item/steps/download/steps/find-valid-torrent/find-valid-torrent.schema.ts";
+import { getSecondEpisodeNumber } from "#message-queue/sandboxed-jobs/jobs/map-items-to-files/utilities/get-second-episode-number.ts";
 import { logger } from "#utilities/logger/logger.ts";
 import { getRuntimeSettings } from "#utilities/runtime-settings.ts";
+
+import { findTitledEpisodes, mayHaveTitles } from "./find-titled-episode.ts";
 
 import type { MapItemsToFilesSandboxedJob } from "#message-queue/sandboxed-jobs/jobs/map-items-to-files/map-items-to-files.schema.ts";
 import type {
@@ -15,6 +18,8 @@ import type {
   GetValidateTorrentFilesEpisodeQueryVariables,
   GetValidateTorrentFilesItemQuery,
   GetValidateTorrentFilesItemQueryVariables,
+  GetValidateTorrentFilesShowEpisodesQuery,
+  GetValidateTorrentFilesShowEpisodesQueryVariables,
 } from "./validate-torrent-files.typegen.ts";
 import type { TypedDocumentNode } from "@apollo/client";
 import type { UUID } from "node:crypto";
@@ -63,11 +68,17 @@ const GET_VALIDATE_TORRENT_FILES_ITEM_QUERY: TypedDocumentNode<
         number
         season {
           number
+          show {
+            id
+          }
         }
       }
 
       ... on Season {
         number
+        show {
+          id
+        }
         episodes {
           id
           runtime
@@ -78,6 +89,7 @@ const GET_VALIDATE_TORRENT_FILES_ITEM_QUERY: TypedDocumentNode<
       }
 
       ... on Show {
+        id
         status
         seasons {
           totalEpisodes
@@ -114,6 +126,32 @@ const GET_VALIDATE_TORRENT_FILES_EPISODE_QUERY: TypedDocumentNode<
         number
       }
       runtime
+    }
+  }
+`;
+
+const GET_VALIDATE_TORRENT_FILES_SHOW_EPISODES_QUERY: TypedDocumentNode<
+  GetValidateTorrentFilesShowEpisodesQuery,
+  GetValidateTorrentFilesShowEpisodesQueryVariables
+> = gql`
+  query GetValidateTorrentFilesShowEpisodes($id: ID!) {
+    mediaItemById(id: $id) {
+      ... on Show {
+        id
+        seasons(includeSpecials: true, includeUnrequestedSeasons: true) {
+          id
+          number
+          episodes {
+            id
+            title
+            number
+            absoluteNumber
+            imdbSeasonNumber
+            imdbEpisodeNumber
+            runtime
+          }
+        }
+      }
     }
   }
 `;
@@ -320,15 +358,53 @@ async function getIndexerNumberedEpisode(
 }
 
 /**
+ * Checks a file's bitrate against the configured limits for episodes.
+ *
+ * @param runtime The runtime of one episode in minutes
+ */
+function assertEpisodeBitrate(
+  file: TorrentFile,
+  runtime: number | null | undefined,
+) {
+  const { scraping } = getRuntimeSettings().general;
+
+  if (
+    !runtime ||
+    (!scraping.minimumAverageBitrateEpisodes &&
+      !scraping.maximumAverageBitrateEpisodes)
+  ) {
+    return;
+  }
+
+  const episodeCount = getSecondEpisodeNumber(file.path) === null ? 1 : 2;
+  const bitrate = calculateAverageBitrate(file.size, runtime * episodeCount);
+
+  if (scraping.minimumAverageBitrateEpisodes) {
+    assert.ok(
+      bitrate >= scraping.minimumAverageBitrateEpisodes,
+      `File bitrate is ${bitrate.toString()}, under the configured minimum bitrate of ${scraping.minimumAverageBitrateEpisodes.toString()} for episodes`,
+    );
+  }
+
+  if (scraping.maximumAverageBitrateEpisodes) {
+    assert.ok(
+      bitrate <= scraping.maximumAverageBitrateEpisodes,
+      `File bitrate is ${bitrate.toString()}, over the configured maximum bitrate of ${scraping.maximumAverageBitrateEpisodes.toString()} for episodes`,
+    );
+  }
+}
+
+/**
  * Validates that a file corresponds to the expected episode of the item.
  *
+ * @param lookupKey The season and episode that the file was found with
  * @returns The ID of the episode that the file matches
  */
 async function getMatchedEpisodeId(
   item: ShowLikeValidateTorrentFilesItem,
   file: TorrentFile,
+  lookupKey: string,
 ) {
-  const { scraping } = getRuntimeSettings().general;
   const parseData = parseFilePath(file.path);
 
   assert.ok(
@@ -341,41 +417,83 @@ async function getMatchedEpisodeId(
     "File must have at least one episode number",
   );
 
+  const secondEpisodeNumber = getSecondEpisodeNumber(file.path);
+  const episodeNumber =
+    secondEpisodeNumber !== null &&
+    lookupKey.endsWith(`:${secondEpisodeNumber.toString()}`)
+      ? secondEpisodeNumber
+      : parseData.episodes[0];
+
   const episode =
-    findImdbNumberedEpisode(
-      item,
-      parseData.seasons[0],
-      parseData.episodes[0],
-    ) ??
+    findImdbNumberedEpisode(item, parseData.seasons[0], episodeNumber) ??
     (await getIndexerNumberedEpisode(
       item,
       parseData.seasons[0],
-      parseData.episodes[0],
+      episodeNumber,
     ));
 
-  if (
-    episode.runtime &&
-    (scraping.minimumAverageBitrateEpisodes ||
-      scraping.maximumAverageBitrateEpisodes)
-  ) {
-    const bitrate = calculateAverageBitrate(file.size, episode.runtime);
-
-    if (scraping.minimumAverageBitrateEpisodes) {
-      assert.ok(
-        bitrate >= scraping.minimumAverageBitrateEpisodes,
-        `File bitrate is ${bitrate.toString()}, under the configured minimum bitrate of ${scraping.minimumAverageBitrateEpisodes.toString()} for episodes`,
-      );
-    }
-
-    if (scraping.maximumAverageBitrateEpisodes) {
-      assert.ok(
-        bitrate <= scraping.maximumAverageBitrateEpisodes,
-        `File bitrate is ${bitrate.toString()}, over the configured maximum bitrate of ${scraping.maximumAverageBitrateEpisodes.toString()} for episodes`,
-      );
-    }
-  }
+  assertEpisodeBitrate(file, episode.runtime);
 
   return episode.id;
+}
+
+function getShowId(item: ShowLikeValidateTorrentFilesItem) {
+  switch (item.__typename) {
+    case "Episode": {
+      return item.season.show.id;
+    }
+    case "Season": {
+      return item.show.id;
+    }
+    case "Show": {
+      return item.id;
+    }
+  }
+}
+
+/**
+ * Finds the files whose title belongs to another episode than their number.
+ *
+ * @returns The episode of each of those files, by the season and episode number in the file name, or null if no file
+ * can be matched by its title
+ */
+async function getTitledEpisodes(
+  item: ShowLikeValidateTorrentFilesItem,
+  groupMap: Map<string, TorrentFile>,
+) {
+  const fileNames = groupMap
+    .values()
+    .map(({ name }) => name)
+    .toArray();
+
+  if (!mayHaveTitles(fileNames)) {
+    return null;
+  }
+
+  const { data } = await client.query({
+    query: GET_VALIDATE_TORRENT_FILES_SHOW_EPISODES_QUERY,
+    variables: { id: getShowId(item) },
+  });
+  const show = data?.mediaItemById;
+
+  if (show?.__typename !== "Show") {
+    return null;
+  }
+
+  const episodes = show.seasons.flatMap((season) =>
+    season.episodes.map((episode) => ({
+      id: episode.id,
+      title: episode.title,
+      runtime: episode.runtime,
+      lookupKeys: [
+        `abs:${episode.absoluteNumber.toString()}`,
+        `${season.number.toString()}:${episode.number.toString()}`,
+        `${String(episode.imdbSeasonNumber)}:${String(episode.imdbEpisodeNumber)}`,
+      ],
+    })),
+  );
+
+  return findTitledEpisodes(groupMap, episodes);
 }
 
 async function getValidEpisodeFiles(
@@ -385,11 +503,16 @@ async function getValidEpisodeFiles(
 ) {
   const validFiles: MatchedFile[] = [];
   const fileSource = isCacheCheck ? "cached files" : "torrent files";
+  const titledEpisodes = await getTitledEpisodes(item, groupMap);
+  const titledEpisodeIds = new Set(
+    titledEpisodes?.values().map((episode) => episode.id),
+  );
+  const itemEpisodeIds = new Set(getEpisodes(item).map(({ id }) => id));
 
   for (const lookupKey of getLookupKeys(item)) {
     const file = groupMap.get(lookupKey);
 
-    if (!file) {
+    if (!file || titledEpisodes?.has(lookupKey)) {
       continue;
     }
 
@@ -398,12 +521,43 @@ async function getValidEpisodeFiles(
     );
 
     try {
-      const matchedEpisodeId = await getMatchedEpisodeId(item, file);
+      const matchedEpisodeId = await getMatchedEpisodeId(item, file, lookupKey);
+
+      assert.ok(
+        !titledEpisodeIds.has(matchedEpisodeId),
+        "Another file has the title of this episode",
+      );
 
       validFiles.push(
         MatchedFile.parse({
           ...file,
           matchedMediaItemId: matchedEpisodeId,
+          isCachedFile: isCacheCheck,
+        }),
+      );
+    } catch (error) {
+      logFileValidationFailure(file, error);
+    }
+  }
+
+  for (const [lookupKey, episode] of titledEpisodes ?? []) {
+    const file = groupMap.get(lookupKey);
+
+    if (!file || !itemEpisodeIds.has(episode.id)) {
+      continue;
+    }
+
+    logger.debug(
+      `Matching ${chalk.bold(file.name)} by its title to "${episode.title}" instead of by its number for ${chalk.bold(item.fullTitle)}`,
+    );
+
+    try {
+      assertEpisodeBitrate(file, episode.runtime);
+
+      validFiles.push(
+        MatchedFile.parse({
+          ...file,
+          matchedMediaItemId: episode.id,
           isCachedFile: isCacheCheck,
         }),
       );
