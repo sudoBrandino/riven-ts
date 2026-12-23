@@ -4,17 +4,18 @@ import Undici from "undici";
 import { logger } from "#utilities/logger/logger.ts";
 import { config } from "#vfs/config.ts";
 import { FuseError, isFuseError } from "#vfs/errors/fuse-error.ts";
-import { SeekDetectedError } from "#vfs/errors/seek-detected.ts";
 import { calculateChunkRange } from "#vfs/utilities/chunks/calculate-chunk-range.ts";
-import { fetchDiscreteByteRange } from "#vfs/utilities/chunks/fetch-discrete-byte-range.ts";
+import {
+  fetchCachedByteRange,
+  fetchDiscreteByteRange,
+} from "#vfs/utilities/chunks/fetch-discrete-byte-range.ts";
 import { detectReadType } from "#vfs/utilities/detect-read-type.ts";
 import {
-  fdToCurrentStreamPositionMap,
   fdToFileHandleMeta,
   fdToPreviousReadPositionMap,
-  fdToResponsePromiseMap,
   mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
+import { assertInTime } from "#vfs/utilities/read-deadline.ts";
 import { performBodyRead } from "#vfs/utilities/read-types/perform-body-read.ts";
 import { performCacheHit } from "#vfs/utilities/read-types/perform-cache-hit.ts";
 import {
@@ -31,11 +32,7 @@ async function read() {
     fd,
     length,
     position,
-    context: {
-      fileHandleMetadata,
-      previousReadPosition,
-      currentStreamPosition,
-    },
+    context: { fileHandleMetadata, previousReadPosition, signal },
   } = getVfsOperationContext("read");
 
   // Subtitle files are served directly from an in-memory buffer
@@ -91,16 +88,18 @@ async function read() {
       `position=${position.toString()}`,
       `previous=${previousReadPosition?.toString() ?? "N/A"}`,
       `diff=${previousReadPosition === undefined ? "N/A" : (position - previousReadPosition).toString()}`,
-      `current-stream-position=${currentStreamPosition?.toString() ?? "N/A"}`,
     ].join(" | "),
   );
 
   switch (readType) {
     case "header-scan": {
-      const data = await fetchDiscreteByteRange(
+      const data = await fetchCachedByteRange(
         fileHandleMetadata,
         fileChunkCalculations.headerChunk.range,
+        signal,
       );
+
+      assertInTime(signal);
 
       data.copy(
         buffer,
@@ -119,10 +118,13 @@ async function read() {
     // or during heavy scans with lots of competing streams.
     case "footer-read":
     case "footer-scan": {
-      const data = await fetchDiscreteByteRange(
+      const data = await fetchCachedByteRange(
         fileHandleMetadata,
         fileChunkCalculations.footerChunk.range,
+        signal,
       );
+
+      assertInTime(signal);
 
       data.copy(
         buffer,
@@ -137,8 +139,10 @@ async function read() {
       const scannedChunk = await fetchDiscreteByteRange(
         fileHandleMetadata,
         [position, position + length - 1],
-        false,
+        signal,
       );
+
+      assertInTime(signal);
 
       scannedChunk.copy(buffer);
 
@@ -146,6 +150,8 @@ async function read() {
     }
     case "body-read": {
       const data = await performBodyRead(chunks);
+
+      assertInTime(signal);
 
       data.copy(
         buffer,
@@ -201,11 +207,7 @@ export const readSync = function readSync(
         context: {
           fileHandleMetadata,
           previousReadPosition: fdToPreviousReadPositionMap.get(fd),
-          get currentStreamPosition() {
-            return fdToCurrentStreamPositionMap.get(fd);
-          },
-          responsePromise: fdToResponsePromiseMap.get(fd),
-          seekController: new AbortController(),
+          signal: AbortSignal.timeout(config.readTimeoutSeconds * 1000),
         },
       },
       async () => {
@@ -225,9 +227,7 @@ export const readSync = function readSync(
     }
 
     if (isFuseError(error)) {
-      if (!(error instanceof SeekDetectedError)) {
-        logger.error("VFS read FuseError", { err: error });
-      }
+      logger.error("VFS read FuseError", { err: error });
 
       process.nextTick(callback, error.errorCode);
 

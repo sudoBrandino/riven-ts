@@ -1,14 +1,11 @@
 import Fuse from "@zkochan/fuse-native";
-import Undici from "undici";
 
 import { logger } from "#utilities/logger/logger.ts";
 import { isFuseError } from "#vfs/errors/fuse-error.ts";
 import {
-  fdToCurrentStreamPositionMap,
   fdToFileHandleMeta,
+  fdToFileStreamMap,
   fdToPreviousReadPositionMap,
-  fdToResponsePromiseMap,
-  mediaEntryIdIsFetchingLinkMap,
   mediaEntryIdToFdCountMap,
   mediaEntryIdToFileChunkCalculationsMap,
 } from "#vfs/utilities/file-handle-map.ts";
@@ -19,29 +16,6 @@ import {
 import { withVfsScope } from "#vfs/utilities/with-vfs-scope.ts";
 
 import type { OPERATIONS } from "@zkochan/fuse-native";
-
-/**
- * Drains any in-flight response body for the file descriptor so the underlying connection can be released.
- */
-async function drainResponse(fd: number) {
-  const response = await fdToResponsePromiseMap.get(fd);
-
-  if (!response) {
-    return;
-  }
-
-  try {
-    await response.body.dump();
-  } catch (error) {
-    /*
-     * Intentionally squash AbortError exceptions as they are
-     * expected to occur when aborting an in-flight request.
-     */
-    if (!(error instanceof Undici.errors.RequestAbortedError)) {
-      throw error;
-    }
-  }
-}
 
 /**
  * Decrements the file descriptor count for a file,
@@ -59,19 +33,14 @@ function releaseMediaEntry(mediaEntryId: string) {
   mediaEntryIdToFdCountMap.delete(mediaEntryId);
 
   // If there are no more file descriptors referencing this file,
-  // we can clean up the media entry based mappings as well to free up memory.
-  for (const map of [
-    mediaEntryIdToFileChunkCalculationsMap,
-    mediaEntryIdIsFetchingLinkMap,
-  ]) {
-    map.delete(mediaEntryId);
-  }
+  // we can clean up the media entry based mapping as well to free up memory.
+  mediaEntryIdToFileChunkCalculationsMap.delete(mediaEntryId);
 }
 
-async function release() {
+function release() {
   const { fd } = getVfsOperationContext("release");
 
-  await drainResponse(fd);
+  fdToFileStreamMap.get(fd)?.close();
 
   const fileHandleMeta = fdToFileHandleMeta.get(fd);
 
@@ -80,8 +49,7 @@ async function release() {
   // file descriptors opening the same file.
   for (const map of [
     fdToFileHandleMeta,
-    fdToResponsePromiseMap,
-    fdToCurrentStreamPositionMap,
+    fdToFileStreamMap,
     fdToPreviousReadPositionMap,
   ]) {
     map.delete(fd);
@@ -109,8 +77,9 @@ export const releaseSync = function releaseSync(path, fd, callback) {
   void withVfsScope(async () =>
     withVfsOperationContext(
       { operationName: "release", path, fd },
+      // eslint-disable-next-line typescript/require-await -- the context only accepts async callbacks
       async () => {
-        await release();
+        release();
 
         process.nextTick(callback, 0);
       },
