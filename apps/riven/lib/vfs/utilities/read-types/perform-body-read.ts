@@ -9,6 +9,7 @@ import { FuseError } from "#vfs/errors/fuse-error.ts";
 import { StreamLostError } from "#vfs/errors/stream-lost.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { waitForChunk } from "#vfs/utilities/chunks/wait-for-chunk.ts";
+import { fdToFileHandleMeta } from "#vfs/utilities/file-handle-map.ts";
 import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
 import { replaceLostStream } from "#vfs/utilities/requests/replace-lost-stream.ts";
 import { seek } from "#vfs/utilities/seek.ts";
@@ -26,10 +27,13 @@ async function readChunk(
   body: Dispatcher.ResponseData["body"],
   targetChunk: ChunkMetadata,
 ) {
+  const { fd, context } = getVfsOperationContext("read");
+
   try {
     return { ...(await waitForChunk(body, targetChunk)), body };
   } catch (error) {
-    if (!(error instanceof StreamLostError)) {
+    // A file that was closed in the meantime needs no new stream
+    if (!(error instanceof StreamLostError) || !fdToFileHandleMeta.has(fd)) {
       throw error;
     }
   }
@@ -49,6 +53,14 @@ async function readChunk(
       body: replacement.body,
     };
   }
+
+  assert.ok(
+    context.currentStreamPosition === targetChunk.range[0],
+    new FuseError(
+      Fuse.EIO,
+      `Another read moved the new stream away from chunk ${targetChunk.rangeLabel}`,
+    ),
+  );
 
   return {
     ...(await waitForChunk(replacement.body, targetChunk)),

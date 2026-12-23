@@ -805,3 +805,36 @@ it("keeps chunks in file order when a later one was already cached", async ({
     ),
   ).toBe(true);
 });
+
+it("does not open a new stream for a file that was closed while reading", async ({
+  mockAgent,
+}) => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+  let requests = 0;
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+
+  mockAgent
+    .get("http://example.com")
+    .intercept({ path: `/files/${fileName}` })
+    .reply(() => {
+      requests += 1;
+
+      fdToFileHandleMeta.delete(fd);
+
+      return { statusCode: 206, data: randomBytes(521_907) };
+    })
+    .times(2);
+
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(fileName, fd, Buffer.alloc(length), length, 104_988_672, callback);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+  });
+
+  expect(requests).toBe(1);
+});
