@@ -138,3 +138,38 @@ it("still adds the specials to a request for the whole show", async ({
     itemRequestService.requestShow({ tvdbId: "121361", seasons: [0, 1] }),
   ).resolves.toMatchObject({ requestType: "update" });
 });
+
+it("still adds a season that was left out when the season list was cleared", async ({
+  em,
+  services: { itemRequestService },
+  seeders: { seedPartiallyRequestedShow },
+}) => {
+  const { show } = await seedPartiallyRequestedShow();
+  const itemRequest = await show.itemRequest.loadOrFail();
+
+  expect.assert(itemRequest.tvdbId);
+
+  const { tvdbId } = itemRequest;
+
+  // Indexing clears the list when it is as long as the show has seasons, which
+  // a request that also names the specials can reach with a season missing.
+  itemRequest.seasons = null;
+
+  await em.persist(itemRequest).flush();
+
+  await expect(
+    em.fork().findOneOrFail(ItemRequest, itemRequest.id),
+  ).resolves.toMatchObject({ seasons: null });
+
+  await expect(
+    itemRequestService.requestShow({ tvdbId, seasons: [1, 2, 3, 99] }),
+  ).rejects.toThrow(ItemRequestCreateErrorConflict);
+
+  await expect(
+    itemRequestService.requestShow({ tvdbId, seasons: [1, 4] }),
+  ).resolves.toMatchObject({ requestType: "update" });
+
+  await expect(
+    em.fork().findOneOrFail(Season, { show: show.id, number: 4 }),
+  ).resolves.toMatchObject({ isRequested: true });
+});

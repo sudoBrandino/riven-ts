@@ -27,8 +27,9 @@ function mergeRequestedSeasons(
 /**
  * Seasons in the request that the existing request does not cover yet.
  *
- * Indexing clears the season list of a request that covers the whole show, so
- * a missing list stands for every season except the specials.
+ * Indexing clears the season list once it holds as many seasons as the show
+ * has, so a missing list covers every season except the specials and any known
+ * season that was left out.
  */
 async function getUncoveredSeasons(
   existingItem: ItemRequest | null,
@@ -40,13 +41,19 @@ async function getUncoveredSeasons(
     return requestedSeasonsSet.difference(new Set(existingItem?.seasons));
   }
 
-  const hasNewSpecials =
-    requestedSeasonsSet.has(0) &&
-    (await existingItem.seasonItems.loadCount({
-      where: { number: 0, isRequested: true },
-    })) === 0;
+  const knownSeasons = await existingItem.seasonItems.matching({
+    where: { number: { $in: [...requestedSeasonsSet] } },
+  });
+  const requestedSeasonNumbers = new Set(
+    knownSeasons
+      .filter(({ isRequested }) => isRequested)
+      .map(({ number }) => number),
+  );
+  const candidates = new Set([0, ...knownSeasons.map(({ number }) => number)]);
 
-  return new Set(hasNewSpecials ? [0] : []);
+  return requestedSeasonsSet
+    .intersection(candidates)
+    .difference(requestedSeasonNumbers);
 }
 
 async function markSeasonsAsRequested(
