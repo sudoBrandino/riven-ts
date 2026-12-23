@@ -7,7 +7,7 @@ import {
 } from "@repo/util-rank-torrent-name";
 
 import { DelayedError } from "bullmq";
-import { DateTime } from "luxon";
+import { DateTime, Settings } from "luxon";
 import { expect, vi } from "vitest";
 
 import { it as baseIt } from "#__tests__/test-context.ts";
@@ -20,6 +20,7 @@ import { FindValidTorrentFlow } from "./find-valid-torrent.schema.ts";
 import type { MediaItemDownloadProviderListRequestedResponse } from "@repo/util-plugin-sdk/schemas/events/media-item.download.provider-list-requested.event";
 import type { DebridFile } from "@repo/util-plugin-sdk/schemas/torrents/debrid-file";
 import type { Job } from "bullmq";
+import type { DurationLike } from "luxon";
 
 interface ProviderJobData {
   provider: string | null;
@@ -36,6 +37,19 @@ const it = baseIt
         link: "https://example.com/Example.Torrent.2024.1080p.WEBRip.x264-GROUP.mkv",
       }) satisfies DebridFile,
   )
+  .extend("passTime", ({}, { onCleanup }) => {
+    const { now } = Settings;
+
+    onCleanup(() => {
+      Settings.now = now;
+    });
+
+    return (duration: DurationLike) => {
+      const time = DateTime.utc().plus(duration).toMillis();
+
+      Settings.now = () => time;
+    };
+  })
   .extend(
     "setup",
     async ({
@@ -145,6 +159,18 @@ const it = baseIt
         validatedFile,
       };
     },
+  )
+  .extend(
+    "attempt",
+    ({ mockFlowProcessorContext, mockSentryScope, setup: { job } }) =>
+      async () => {
+        job.data.failedInfoHashes = [];
+
+        return findValidTorrentProcessor(
+          { job, scope: mockSentryScope, token: "test-token" },
+          mockFlowProcessorContext,
+        );
+      },
   );
 
 it("downloads from the first provider that has the torrent cached", async ({
@@ -409,23 +435,13 @@ it.for([
 
 it("asks the provider for the torrent again on the next attempt after it contradicted itself", async ({
   torrentFile,
-  mockFlowProcessorContext,
-  mockSentryScope,
-  setup: { cacheCheck, download, infoHash, job, mockProviderList },
+  attempt,
+  setup: { cacheCheck, download, infoHash, mockProviderList },
 }) => {
   cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
   download.mockResolvedValueOnce({ success: false, statusCode: 404 });
 
   mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
-
-  const attempt = async () => {
-    job.data.failedInfoHashes = [];
-
-    return findValidTorrentProcessor(
-      { job, scope: mockSentryScope, token: "test-token" },
-      mockFlowProcessorContext,
-    );
-  };
 
   await expect(attempt()).resolves.toBeNull();
   await expect(attempt()).resolves.toMatchObject({
@@ -433,6 +449,93 @@ it("asks the provider for the torrent again on the next attempt after it contrad
   });
 
   expect(download).toHaveBeenCalledTimes(2);
+});
+
+it.for([
+  { failure: "a server error", statusCode: 503, asksAgain: true },
+  { failure: "a rate limit", statusCode: 429, asksAgain: true },
+  { failure: "a timeout", statusCode: 504, asksAgain: true },
+  { failure: "a refused request", statusCode: 400, asksAgain: false },
+])(
+  "shares $failure of a download for a minute, then asks again: $asksAgain",
+  async (
+    { statusCode, asksAgain },
+    {
+      torrentFile,
+      attempt,
+      passTime,
+      setup: { cacheCheck, download, infoHash, mockProviderList },
+    },
+  ) => {
+    cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
+    download.mockResolvedValueOnce({ success: false, statusCode });
+
+    mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
+
+    await expect(attempt()).resolves.toBeNull();
+    await expect(attempt()).resolves.toBeNull();
+
+    expect(download).toHaveBeenCalledOnce();
+
+    passTime({ minutes: 1 });
+
+    const result = await attempt();
+
+    expect(result?.result.infoHash).toBe(asksAgain ? infoHash : undefined);
+    expect(download).toHaveBeenCalledTimes(asksAgain ? 2 : 1);
+
+    // A success is kept
+    passTime({ hours: 1 });
+
+    await attempt();
+
+    expect(download).toHaveBeenCalledTimes(asksAgain ? 2 : 1);
+    expect(cacheCheck).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps a download that failed for another reason", async ({
+  attempt,
+  torrentFile,
+  passTime,
+  setup: { cacheCheck, download, infoHash, mockProviderList },
+}) => {
+  cacheCheck.mockResolvedValue({ [infoHash]: [torrentFile] });
+  download.mockRejectedValue(new Error("The torrent is queued"));
+
+  mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
+
+  await expect(attempt()).resolves.toBeNull();
+
+  passTime({ minutes: 1 });
+
+  await expect(attempt()).resolves.toBeNull();
+
+  expect(download).toHaveBeenCalledOnce();
+});
+
+it("shares a failed cache check for a minute, then asks again", async ({
+  torrentFile,
+  attempt,
+  passTime,
+  setup: { cacheCheck, infoHash, mockProviderList },
+}) => {
+  cacheCheck
+    .mockRejectedValueOnce(new Error("Service unavailable"))
+    .mockResolvedValue({ [infoHash]: [torrentFile] });
+
+  mockProviderList({ providers: ["alpha"], rateLimitedProviders: {} });
+
+  await expect(attempt()).resolves.toBeNull();
+  await expect(attempt()).resolves.toBeNull();
+
+  expect(cacheCheck).toHaveBeenCalledOnce();
+
+  passTime({ minutes: 1 });
+
+  await expect(attempt()).resolves.toMatchObject({ result: { infoHash } });
+
+  expect(cacheCheck).toHaveBeenCalledTimes(2);
 });
 
 it("does not blacklist the stream when the download fails temporarily", async ({

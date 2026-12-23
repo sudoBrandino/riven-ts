@@ -163,6 +163,30 @@ it("returns the status code of an HTTP error from the store", async ({
   ).resolves.toStrictEqual({ success: false, statusCode: 503 });
 });
 
+it("reports a request without an answer as a timeout", async ({
+  server,
+  plugin,
+  settings,
+  logger,
+  dataSourceMap,
+}) => {
+  const downloadRequestedHook =
+    plugin.hooks["riven.media-item.download.requested"];
+
+  expect.assert(downloadRequestedHook);
+
+  server.use(http.post("**/v0/store/torz", () => HttpResponse.error()));
+
+  await expect(
+    downloadRequestedHook({
+      dataSources: dataSourceMap,
+      event: { infoHash: INFO_HASH, provider: "realdebrid" },
+      logger,
+      settings,
+    }),
+  ).resolves.toStrictEqual({ success: false, statusCode: 504 });
+});
+
 it("rejects when the store returns no torrent", async ({
   server,
   plugin,

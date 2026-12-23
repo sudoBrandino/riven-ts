@@ -30,7 +30,10 @@ import type { DebridFile } from "@repo/util-plugin-sdk/schemas/torrents/debrid-f
 
 const storeNameHeader = "x-stremthru-store-name";
 
-class StremThruTorzAPIError extends Error {
+/**
+ * The store answered, but not with something that can be used, or it cannot be asked at all.
+ */
+export class StremThruTorzAPIError extends Error {
   public override name = "StremThruTorzAPIError";
 }
 

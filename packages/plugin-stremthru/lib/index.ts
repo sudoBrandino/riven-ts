@@ -2,8 +2,13 @@ import { DataSourceHTTPError } from "@repo/util-plugin-sdk";
 import { DateTime } from "@repo/util-plugin-sdk/helpers/dates";
 import { StatusCodes } from "@repo/util-plugin-sdk/utilities/status-codes";
 
+import { ZodError } from "zod";
+
 import packageJson from "../package.json" with { type: "json" };
-import { StremThruTorzAPI } from "./datasource/stremthru-torz.datasource.ts";
+import {
+  StremThruTorzAPI,
+  StremThruTorzAPIError,
+} from "./datasource/stremthru-torz.datasource.ts";
 import { StremThruTorznabAPI } from "./datasource/stremthru-torznab.datasource.ts";
 import { StremThruResolver } from "./schema/stremthru.resolver.ts";
 import { Store } from "./schemas/store.schema.ts";
@@ -42,6 +47,7 @@ export const plugin: RivenPlugin = {
     "riven.media-item.download.requested": async ({
       dataSources,
       event: { infoHash, provider: rawStore },
+      logger,
     }) => {
       const api = dataSources.get(StremThruTorzAPI);
       const store = Store.parse(rawStore);
@@ -61,6 +67,21 @@ export const plugin: RivenPlugin = {
           return {
             success: false,
             statusCode: error.response.status,
+          };
+        }
+
+        if (
+          !(error instanceof StremThruTorzAPIError) &&
+          !(error instanceof ZodError)
+        ) {
+          // The store gave no answer, e.g. because of a timeout, so this says nothing about the torrent
+          logger.warn(
+            `No answer from ${store} for ${infoHash}: ${String(error)}`,
+          );
+
+          return {
+            success: false,
+            statusCode: StatusCodes.GATEWAY_TIMEOUT,
           };
         }
 
