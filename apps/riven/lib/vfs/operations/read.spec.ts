@@ -898,5 +898,58 @@ it("does not mistake one chunk for the next when another file descriptor caches 
   });
 
   expect(chunkCache.has(nextChunkKey)).toBe(false);
-  expect(body.dump).toHaveBeenCalledOnce();
+
+  await vi.waitFor(() => {
+    expect(body.dump).toHaveBeenCalledOnce();
+  });
+});
+
+it("leaves a newer stream open when a read was still waiting for the previous one", async () => {
+  const { readSync } = await import("./read.ts");
+  const fd = 0;
+  const length = 131_072;
+  const chunkStart = 104_071_168;
+  const newPosition = chunkStart + config.chunkSize * 50;
+  const createBody = () => ({
+    dump: vi.fn<() => Promise<void>>().mockResolvedValue(),
+    read: vi.fn<() => null>().mockReturnValue(null),
+  });
+  const previousRequest =
+    Promise.withResolvers<Undici.Dispatcher.ResponseData>();
+  const newBody = createBody();
+  const newRequest = Promise.resolve({
+    body: newBody,
+  } as unknown as Undici.Dispatcher.ResponseData);
+
+  fdToPreviousReadPositionMap.set(fd, config.chunkSize * 100);
+  fdToCurrentStreamPositionMap.set(fd, chunkStart);
+  fdToResponsePromiseMap.set(fd, previousRequest.promise);
+
+  const callback = vi.fn<Parameters<typeof readSync>[5]>();
+
+  readSync(
+    fileName,
+    fd,
+    Buffer.alloc(length),
+    length,
+    chunkStart + config.blockSize * 4,
+    callback,
+  );
+
+  await sleep(20);
+
+  // Another read has moved on to a different part of the file by the time the first request responds
+  fdToCurrentStreamPositionMap.set(fd, newPosition);
+  fdToResponsePromiseMap.set(fd, newRequest);
+  previousRequest.resolve({
+    body: createBody(),
+  } as unknown as Undici.Dispatcher.ResponseData);
+
+  await vi.waitFor(() => {
+    expect(callback).toHaveBeenCalledWith(Fuse.EIO);
+  });
+
+  expect(newBody.dump).not.toHaveBeenCalled();
+  expect(fdToResponsePromiseMap.get(fd)).toBe(newRequest);
+  expect(fdToCurrentStreamPositionMap.get(fd)).toBe(newPosition);
 });
