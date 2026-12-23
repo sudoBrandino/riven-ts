@@ -1,6 +1,9 @@
+import Fuse from "@zkochan/fuse-native";
+import assert from "node:assert";
 import { Buffer } from "node:buffer";
 
 import { logger } from "#utilities/logger/logger.ts";
+import { FuseError } from "#vfs/errors/fuse-error.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
 
@@ -16,6 +19,17 @@ export const fetchDiscreteByteRange = async (
   const response = await createStreamRequest(fileHandle.url, [start, end]);
   const data = await response.body.arrayBuffer();
   const buffer = Buffer.from(data);
+
+  // Reads may ask for more than the file has left
+  const expectedBytes = Math.min(end, fileHandle.fileSize - 1) - start + 1;
+
+  assert.ok(
+    buffer.byteLength >= expectedBytes,
+    new FuseError(
+      Fuse.EIO,
+      `Received ${buffer.byteLength.toString()} of ${expectedBytes.toString()} bytes for range ${start.toString()}-${end.toString()}`,
+    ),
+  );
 
   if (shouldCache) {
     logger.silly(

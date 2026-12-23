@@ -58,3 +58,21 @@ it("signals the seek when there is no stream to discard", async () => {
 
   expect(seekController.signal.aborted).toBe(true);
 });
+
+it("moves on from a stream request that failed", async () => {
+  const responsePromise = Promise.reject<Dispatcher.ResponseData>(
+    new Error("Request failed"),
+  );
+
+  fdToResponsePromiseMap.set(1, responsePromise);
+
+  // Vitest fails the run on an unhandled rejection
+  await withReadContext(
+    () => {
+      seek(100, 5000);
+    },
+    { responsePromise },
+  );
+
+  expect(fdToResponsePromiseMap.has(1)).toBe(false);
+});

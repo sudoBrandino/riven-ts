@@ -6,13 +6,55 @@ import { Buffer } from "node:buffer";
 
 import { logger } from "#utilities/logger/logger.ts";
 import { FuseError } from "#vfs/errors/fuse-error.ts";
+import { StreamLostError } from "#vfs/errors/stream-lost.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { waitForChunk } from "#vfs/utilities/chunks/wait-for-chunk.ts";
 import { createStreamRequest } from "#vfs/utilities/requests/create-stream-request.ts";
+import { replaceLostStream } from "#vfs/utilities/requests/replace-lost-stream.ts";
 import { seek } from "#vfs/utilities/seek.ts";
 import { getVfsOperationContext } from "#vfs/utilities/vfs-operation-context.ts";
 
 import type { ChunkMetadata } from "#vfs/schemas/chunk.schema.ts";
+import type { MediaFileHandleMetadata } from "#vfs/utilities/file-handle-map.ts";
+import type { Dispatcher } from "undici";
+
+/**
+ * Waits for a chunk, continuing on a new stream once if the current one is lost.
+ */
+async function readChunk(
+  fileHandle: MediaFileHandleMetadata,
+  body: Dispatcher.ResponseData["body"],
+  targetChunk: ChunkMetadata,
+) {
+  try {
+    return { ...(await waitForChunk(body, targetChunk)), body };
+  } catch (error) {
+    if (!(error instanceof StreamLostError)) {
+      throw error;
+    }
+  }
+
+  const replacement = await replaceLostStream(
+    fileHandle,
+    body,
+    targetChunk.range[0],
+  );
+  const cachedChunk = chunkCache.get(targetChunk.cacheKey);
+
+  // Another read may have taken the chunk from the new stream already
+  if (cachedChunk) {
+    return {
+      chunk: cachedChunk,
+      fetchedFromCache: true,
+      body: replacement.body,
+    };
+  }
+
+  return {
+    ...(await waitForChunk(replacement.body, targetChunk)),
+    body: replacement.body,
+  };
+}
 
 /**
  * Performs a body read for the given file descriptor and chunks.
@@ -64,16 +106,20 @@ export async function performBodyRead(chunks: readonly ChunkMetadata[]) {
     ]));
 
   const { timeTaken, result } = await benchmark(async () => {
-    const fetchedChunks: Buffer[] = [];
+    const fetchedChunks = new Map<string, Buffer>();
     const fetchedChunksMetadata: ChunkMetadata[] = [];
 
     let bytesFetched = 0;
+    let { body } = streamReader;
 
     for (const targetChunk of missingChunksMetadata) {
-      const { chunk, fetchedFromCache } = await waitForChunk(
-        streamReader.body,
-        targetChunk,
-      );
+      const {
+        chunk,
+        fetchedFromCache,
+        body: currentBody,
+      } = await readChunk(fileHandleMetadata, body, targetChunk);
+
+      body = currentBody;
 
       if (!fetchedFromCache) {
         logger.silly(`Fetched chunk ${targetChunk.rangeLabel}`);
@@ -83,7 +129,7 @@ export async function performBodyRead(chunks: readonly ChunkMetadata[]) {
         fetchedChunksMetadata.push(targetChunk);
       }
 
-      fetchedChunks.push(chunk);
+      fetchedChunks.set(targetChunk.cacheKey, chunk);
 
       chunkCache.set(targetChunk.cacheKey, chunk);
     }
@@ -113,17 +159,19 @@ export async function performBodyRead(chunks: readonly ChunkMetadata[]) {
     );
   }
 
-  const cachedChunks: Buffer[] = [];
+  // Cached chunks can come before or after the fetched ones, so follow the order in the file
+  return Buffer.concat(
+    chunks.map(({ cacheKey }) => {
+      const chunk = fetchedChunks.get(cacheKey) ?? chunkCache.get(cacheKey);
 
-  for (const chunk of cachedChunksMetadata) {
-    const maybeCachedChunk = chunkCache.get(chunk.cacheKey);
+      if (!chunk) {
+        throw new FuseError(
+          Fuse.EIO,
+          "Expected chunk to be cached after fetch",
+        );
+      }
 
-    if (!maybeCachedChunk) {
-      throw new FuseError(Fuse.EIO, "Expected chunk to be cached after fetch");
-    }
-
-    cachedChunks.push(maybeCachedChunk);
-  }
-
-  return Buffer.concat([...cachedChunks, ...fetchedChunks]);
+      return chunk;
+    }),
+  );
 }

@@ -15,6 +15,11 @@ export const isClosedBySeek = (stream: object) =>
   streamsClosedBySeek.has(stream);
 
 /**
+ * A request that failed has no stream to close, and the read that made it reports the error.
+ */
+const ignoreFailedRequest = () => undefined;
+
+/**
  * Handles a stream seek when reusing an existing file descriptor.
  *
  * Closes the existing stream and opens a new one from the new position.
@@ -38,7 +43,7 @@ export function seek(from: number, to: number) {
     streamsClosedBySeek.add(body);
 
     await body.dump();
-  });
+  }, ignoreFailedRequest);
 
   fdToResponsePromiseMap.delete(fd);
   fdToCurrentStreamPositionMap.delete(fd);

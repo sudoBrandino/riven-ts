@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { config } from "#vfs/config.ts";
 import { FuseError } from "#vfs/errors/fuse-error.ts";
 import { SeekDetectedError } from "#vfs/errors/seek-detected.ts";
+import { StreamLostError } from "#vfs/errors/stream-lost.ts";
 import { chunkCache } from "#vfs/utilities/chunk-cache.ts";
 import { fdToCurrentStreamPositionMap } from "#vfs/utilities/file-handle-map.ts";
 import { isClosedBySeek } from "#vfs/utilities/seek.ts";
@@ -55,13 +56,6 @@ export const waitForChunk = async (
 
     assertNotClosedBySeek();
 
-    if (reader.readableAborted) {
-      throw new FuseError(
-        Fuse.EIO,
-        `Stream was aborted before chunk could be read ${targetChunk.rangeLabel}`,
-      );
-    }
-
     if (timeoutSignal.aborted) {
       throw new FuseError(
         Fuse.ETIMEDOUT,
@@ -82,6 +76,14 @@ export const waitForChunk = async (
 
       break;
     }
+
+    assertNotClosedBySeek();
+
+    if (reader.readableAborted || reader.readableEnded) {
+      throw new StreamLostError(
+        `Stream was lost before chunk could be read ${targetChunk.rangeLabel}`,
+      );
+    }
   }
 
   // Check for a seek again in case one was detected whilst waiting for the chunk
@@ -89,6 +91,13 @@ export const waitForChunk = async (
 
   if (!fetchedFromCache) {
     assertNotClosedBySeek();
+
+    // A stream that has ended returns whatever it has left, however little that is
+    if (chunk.byteLength < targetChunk.size) {
+      throw new StreamLostError(
+        `Stream ended after ${chunk.byteLength.toString()} of ${targetChunk.size.toString()} bytes of chunk ${targetChunk.rangeLabel}`,
+      );
+    }
 
     assert.ok(
       context.currentStreamPosition !== undefined,

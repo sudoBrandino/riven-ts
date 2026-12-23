@@ -27,6 +27,13 @@ const it = baseIt
     () => () => vi.spyOn(AbortSignal, "timeout"),
   )
   .extend(
+    "createFinishedReader",
+    () => (data: string) =>
+      Readable.from([Buffer.from(data)], {
+        objectMode: false,
+      }) as unknown as BodyReadable.default,
+  )
+  .extend(
     "createReader",
     () => () =>
       new Readable({
@@ -192,12 +199,40 @@ it("fails with EIO when the stream is aborted before the chunk arrives", async (
   await expect(
     withReadContext(async () => waitForChunk(reader, chunk)),
   ).rejects.toMatchObject({
-    name: "FuseError",
+    name: "StreamLostError",
     errorCode: Fuse.EIO,
     message: expect.stringContaining(
-      `Stream was aborted before chunk could be read ${chunk.rangeLabel}`,
+      `Stream was lost before chunk could be read ${chunk.rangeLabel}`,
     ),
   });
+});
+
+it("rejects the end of a stream that stopped partway through the chunk", async ({
+  createFinishedReader,
+}) => {
+  const reader = createFinishedReader("abc");
+
+  await expect(
+    withReadContext(async () => waitForChunk(reader, chunk)),
+  ).rejects.toMatchObject({
+    name: "StreamLostError",
+    errorCode: Fuse.EIO,
+    message: expect.stringContaining("Stream ended after 3 of 8 bytes"),
+  });
+
+  expect(fdToCurrentStreamPositionMap.get(1)).toBe(100);
+});
+
+it("stops waiting when the stream has ended right before the chunk", async ({
+  createFinishedReader,
+}) => {
+  const reader = createFinishedReader("abcdefgh");
+
+  await withReadContext(async () => waitForChunk(reader, chunk));
+
+  await expect(
+    withReadContext(async () => waitForChunk(reader, chunk)),
+  ).rejects.toMatchObject({ name: "StreamLostError" });
 });
 
 it("fails with ETIMEDOUT when the chunk does not arrive in time", async ({
