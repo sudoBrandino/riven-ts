@@ -161,15 +161,24 @@ it("still adds a season that was left out when the season list was cleared", asy
     em.fork().findOneOrFail(ItemRequest, itemRequest.id),
   ).resolves.toMatchObject({ seasons: null });
 
+  // Covered, unknown, or specials of a show that has none: nothing to add.
   await expect(
-    itemRequestService.requestShow({ tvdbId, seasons: [1, 2, 3, 99] }),
+    itemRequestService.requestShow({ tvdbId, seasons: [0, 1, 2, 3, 99] }),
   ).rejects.toThrow(ItemRequestCreateErrorConflict);
 
   await expect(
-    itemRequestService.requestShow({ tvdbId, seasons: [1, 4] }),
+    itemRequestService.requestShow({ tvdbId, seasons: [4] }),
   ).resolves.toMatchObject({ requestType: "update" });
 
+  const fork = em.fork();
+
+  // The next index flags exactly the listed seasons, so the earlier ones must
+  // be on the list too.
   await expect(
-    em.fork().findOneOrFail(Season, { show: show.id, number: 4 }),
+    fork.findOneOrFail(ItemRequest, itemRequest.id),
+  ).resolves.toMatchObject({ seasons: [1, 2, 3, 4] });
+
+  await expect(
+    fork.findOneOrFail(Season, { show: show.id, number: 4 }),
   ).resolves.toMatchObject({ isRequested: true });
 });

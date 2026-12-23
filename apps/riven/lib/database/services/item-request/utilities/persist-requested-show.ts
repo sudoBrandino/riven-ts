@@ -25,11 +25,28 @@ function mergeRequestedSeasons(
 }
 
 /**
+ * Seasons the existing request covers already.
+ *
+ * Indexing clears the season list of a request once it holds as many seasons as
+ * the show has. The seasons themselves then say which were requested.
+ */
+async function getCoveredSeasons(existingItem: ItemRequest | null) {
+  if (!existingItem || existingItem.seasons) {
+    return existingItem?.seasons;
+  }
+
+  const seasons = await existingItem.seasonItems.loadItems();
+
+  return seasons
+    .filter(({ isRequested }) => isRequested)
+    .map(({ number }) => number);
+}
+
+/**
  * Seasons in the request that the existing request does not cover yet.
  *
- * Indexing clears the season list once it holds as many seasons as the show
- * has, so a missing list covers every season except the specials and any known
- * season that was left out.
+ * Without a season list, that can only be a season Riven knows and nobody
+ * requested, or the specials of a show that is not indexed yet.
  */
 async function getUncoveredSeasons(
   existingItem: ItemRequest | null,
@@ -41,19 +58,17 @@ async function getUncoveredSeasons(
     return requestedSeasonsSet.difference(new Set(existingItem?.seasons));
   }
 
-  const knownSeasons = await existingItem.seasonItems.matching({
-    where: { number: { $in: [...requestedSeasonsSet] } },
-  });
-  const requestedSeasonNumbers = new Set(
-    knownSeasons
-      .filter(({ isRequested }) => isRequested)
-      .map(({ number }) => number),
-  );
-  const candidates = new Set([0, ...knownSeasons.map(({ number }) => number)]);
+  const seasons = await existingItem.seasonItems.loadItems();
 
-  return requestedSeasonsSet
-    .intersection(candidates)
-    .difference(requestedSeasonNumbers);
+  return requestedSeasonsSet.intersection(
+    new Set(
+      seasons.length > 0
+        ? seasons
+            .filter(({ isRequested }) => !isRequested)
+            .map(({ number }) => number)
+        : [0],
+    ),
+  );
 }
 
 async function markSeasonsAsRequested(
@@ -123,7 +138,7 @@ export async function persistRequestedShow(
     });
 
   itemRequest.seasons = mergeRequestedSeasons(
-    existingItem?.seasons,
+    await getCoveredSeasons(existingItem),
     item.seasons,
   );
 
