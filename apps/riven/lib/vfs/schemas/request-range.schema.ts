@@ -22,10 +22,11 @@ const calculateRequiredChunks = (
     return [footerChunk] as const;
   }
 
+  // The body ends where the footer starts, no matter how far the request reaches into the footer
   const chunkAlignedStart = Math.max(0, start - headerChunk.size);
-  const chunkAlignedEnd = Math.min(
-    Math.max(0, end - headerChunk.size),
-    footerChunk.range[0] - 1,
+  const chunkAlignedEnd = Math.max(
+    0,
+    Math.min(end, footerChunk.range[0] - 1) - headerChunk.size,
   );
 
   const lowerChunkIndex = Math.min(

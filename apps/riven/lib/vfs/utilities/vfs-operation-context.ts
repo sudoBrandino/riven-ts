@@ -4,7 +4,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { FileHandleMetadata } from "./file-handle-map.ts";
 import type { Buffer } from "node:buffer";
 import type { Promisable } from "type-fest";
-import type { Dispatcher } from "undici";
 
 export type VfsOperationContext = (
   | {
@@ -24,9 +23,10 @@ export type VfsOperationContext = (
       context: {
         fileHandleMetadata: FileHandleMetadata;
         previousReadPosition: number | undefined;
-        readonly currentStreamPosition: number | undefined;
-        responsePromise: Promise<Dispatcher.ResponseData> | undefined;
-        seekController: AbortController;
+        /**
+         * Aborts when the read runs out of time, after which its buffer must not be written to.
+         */
+        signal: AbortSignal;
       };
     }
   | {
