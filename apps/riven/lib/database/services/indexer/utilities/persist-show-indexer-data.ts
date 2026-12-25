@@ -146,18 +146,23 @@ export async function persistShowIndexerData(
     "failed",
   ]);
 
-  assert.ok(
-    processableStates.safeParse(itemRequest.state).success,
-    new MediaItemIndexErrorIncorrectState({
-      item: itemRequest,
-    }),
-  );
-
   const existingShow = await em.getRepository(Show).findOne(
     {
       itemRequest: { id: itemRequest.id },
     },
     { populate: ["$infer", "seasons:ref", "seasons.episodes:ref"] },
+  );
+
+  // Older requests can still say completed when another season was requested.
+  const isCompletedRunningShow =
+    itemRequest.state === "completed" && existingShow?.status === "continuing";
+
+  assert.ok(
+    isCompletedRunningShow ||
+      processableStates.safeParse(itemRequest.state).success,
+    new MediaItemIndexErrorIncorrectState({
+      item: itemRequest,
+    }),
   );
 
   const isAdditionalSeasonRequest = Boolean(
