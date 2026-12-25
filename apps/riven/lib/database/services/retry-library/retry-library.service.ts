@@ -1,6 +1,11 @@
-import { ItemRequest, MediaItem } from "@repo/util-plugin-sdk/dto/entities";
+import {
+  ItemRequest,
+  MediaItem,
+  Show,
+} from "@repo/util-plugin-sdk/dto/entities";
 
 import { CreateRequestContext } from "@mikro-orm/decorators/legacy";
+import { DateTime } from "luxon";
 
 import { BaseService } from "#database/services/core/base-service.ts";
 
@@ -26,10 +31,60 @@ export class RetryLibraryService extends BaseService {
 
   @CreateRequestContext()
   public async getItemRequestsToRetry() {
-    return this.em.getRepository(ItemRequest).find({
+    const pendingRequests = await this.em.getRepository(ItemRequest).find({
       state: {
         $ne: "completed",
       },
     });
+
+    // Legacy requests can be completed even though an explicitly requested
+    // season is absent or only has undated placeholders. Leave full shows alone.
+    const runningShows = await this.em.getRepository(Show).find(
+      {
+        status: "continuing",
+        state: { $ne: "paused" },
+        itemRequest: { state: "completed" },
+      },
+      { populate: ["itemRequest", "seasons.episodes.filesystemEntries"] },
+    );
+    const now = DateTime.utc().toMillis();
+
+    for (const show of runningShows) {
+      const request = show.itemRequest.getEntity();
+      const requested =
+        request.seasons ??
+        show.seasons
+          .filter((season) => season.isRequested)
+          .map((season) => season.number);
+      const missing = requested.some((number) => {
+        const season = show.seasons.find((entry) => entry.number === number);
+
+        if (!season) {
+          return true;
+        }
+
+        if (season.state === "paused") {
+          return false;
+        }
+
+        return (
+          season.episodes.length === 0 ||
+          season.episodes.exists(
+            (episode) =>
+              episode.state !== "paused" &&
+              (!episode.releaseDate || episode.releaseDate.getTime() <= now) &&
+              !episode.filesystemEntries.exists(
+                (entry) => entry.type === "media",
+              ),
+          )
+        );
+      });
+
+      if (missing) {
+        pendingRequests.push(request);
+      }
+    }
+
+    return pendingRequests;
   }
 }
